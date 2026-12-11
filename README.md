@@ -489,7 +489,7 @@ npm test          # unit tests, then the real-browser pass
 npm run test:unit # jsdom only
 ```
 
-**1,761 checks in total** — 1,340 for the extension in jsdom, 137 in real headless Chrome,
+**1,772 checks in total** — 1,351 for the extension in jsdom, 137 in real headless Chrome,
 241 for the desktop app, 43 for the share-safety scanner. None need a network or an
 API key, and none talk to a model.
 
@@ -506,7 +506,7 @@ API key, and none talk to a model.
 | [test/welcome.test.mjs](test/welcome.test.mjs) | 60 | The first-run page, including that **no fragment of an API key** can reach it, that its demo runs the real engine rather than a mock, and that live.js would actually attach to the demo box. |
 | [test/badge.test.mjs](test/badge.test.mjs) | 50 | The badge and document panel, including that its numbers come from the engine and not from a string. |
 | [test/settings-ui.test.mjs](test/settings-ui.test.mjs) | 44 | The other half of the settings page: provider switching, Show/Hide on the key fields, and what **Test connection** says for a good key, a rejected key, no key, the wrong model and a dead network. |
-| [test/dictionary.test.mjs](test/dictionary.test.mjs) | 97 | Spell checking. Weighted hard toward **false positives**: 22 kinds of text that must never be underlined — names, acronyms, code, paths, accented and non-Latin words, French prose — plus that the word list knows English and does not know typos, that suggestions rank sensibly, and that a half-delivered list is refused rather than used. |
+| [test/dictionary.test.mjs](test/dictionary.test.mjs) | 108 | Spell checking. Weighted hard toward **false positives**: 22 kinds of text that must never be underlined — names, acronyms, code, paths, accented and non-Latin words, French prose — plus that the word list knows English and does not know typos, that suggestions rank sensibly, and that a half-delivered list is refused rather than used. |
 | [test/checker.test.mjs](test/checker.test.mjs) | 41 | Correctness rules, including the `a`/`an` acronym cases. Runs with **no word list loaded**, which is what proves the fallback path works. |
 | [test/worker.test.mjs](test/worker.test.mjs) | 46 | The service worker: first-install behaviour, frame election for the hotkey, the context menu, every one-shot message including serving the word list, and the streaming port including disconnect mid-stream. |
 | [test/options.test.mjs](test/options.test.mjs) | 36 | The real settings page: every field round-trips, and a save never destroys what it does not own. |

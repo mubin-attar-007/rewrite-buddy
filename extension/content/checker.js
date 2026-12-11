@@ -153,6 +153,21 @@
   ]);
   const CLITICS = ["'re", "'ve", "'ll", "'d", "'m", "'s"];
 
+  /* Days and months, which the word list does not hold because it is a
+   * dictionary and these are proper nouns. Without this, "see you on tuesday"
+   * reports "tuesday is not in the dictionary" and offers nothing, when the
+   * correction is obvious and worth making.
+   *
+   * Only the unambiguous ones are here. "March", "May", "August" and
+   * "November" are ordinary English words as well, so the list already holds
+   * them and they never reach this check -- which is exactly what should
+   * happen, because "we march at dawn" is not a capitalisation error. */
+  const ALWAYS_CAPITAL = new Set([
+    'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday',
+    'january', 'february', 'april', 'june', 'july', 'september', 'october',
+    'december',
+  ]);
+
   /** Is this an English word? */
   function isKnown(word) {
     if (!words) return true;            // nothing loaded: claim nothing
@@ -425,7 +440,13 @@
         && stranded / unknown.length > 0.15;
 
       if (!notEnglish) {
-        for (const { raw, start, end, fixes } of unknown) {
+        for (const { raw, start, end, word, fixes } of unknown) {
+          if (ALWAYS_CAPITAL.has(word)) {
+            const capital = word[0].toUpperCase() + word.slice(1);
+            add(start, end, TYPE.GRAMMAR,
+                `Needs a capital: \u201c${capital}\u201d`, [capital], TYPE.SPELLING);
+            continue;
+          }
           add(start, end, TYPE.SPELLING,
               fixes.length
                 ? `Spelling: \u201c${fixes[0]}\u201d`

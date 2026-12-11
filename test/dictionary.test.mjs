@@ -98,7 +98,31 @@ ok('an unknown word with no suggestion is still reported',
 ok('says plainly when it has no suggestion',
    check('this zzxqw thing').some((i) => /not in the dictionary/.test(i.message)));
 
-console.log('\n6. what it must NOT flag (precision)');
+console.log('\n6. days and months, which a dictionary does not hold');
+{
+  const fixFor = (text, word) =>
+    (check(text).find((i) => i.text === word)?.replacements || [])[0];
+  for (const [word, want] of [
+    ['tuesday', 'Tuesday'], ['monday', 'Monday'], ['sunday', 'Sunday'],
+    ['january', 'January'], ['february', 'February'], ['december', 'December'],
+  ]) {
+    ok(`"${word}" is offered "${want}" rather than nothing`,
+       fixFor(`see you on ${word} then`, word) === want,
+       String(fixFor(`see you on ${word} then`, word)));
+  }
+  ok('and it says why, not "not in the dictionary"',
+     check('see you on tuesday then').some((i) => /Needs a capital/.test(i.message)));
+  /* The months that are also ordinary words are in the word list already, so
+   * they never reach that check -- which is the point. */
+  for (const text of ['we march at dawn', 'it may rain in august',
+                      'i was born in november', 'a may wedding']) {
+    const wrong = check(text).filter((i) => /Needs a capital/.test(i.message));
+    ok(`"${text}" is left alone`, wrong.length === 0,
+       names(wrong.map((i) => i.text)));
+  }
+}
+
+console.log('\n7. what it must NOT flag (precision)');
 const mustNotFlag = [
   ['a name', 'Dana will call Rajesh tomorrow.', ['Dana', 'Rajesh']],
   ['a company', 'We moved to Figma and Linear.', ['Figma', 'Linear']],
@@ -135,7 +159,7 @@ ok('turning spelling off silences the whole pass',
    check('cloes daeal zzxqw', { disabledRules: ['spelling'] })
      .every((i) => i.type !== 'spelling'));
 
-console.log('\n7. suggestions');
+console.log('\n8. suggestions');
 const first = (word) => suggest(word)[0];
 for (const [typo, want] of [
   ['cloes', 'close'], ['daeal', 'deal'], ['quik', 'quick'], ['adress', 'address'],
@@ -163,7 +187,7 @@ ok('edits1 covers a deletion', edits1('abc').has('ab'));
 ok('edits1 covers an insertion', edits1('ab').has('axb'));
 ok('edits1 covers a replacement', edits1('ab').has('xb'));
 
-console.log('\n8. text that is not English');
+console.log('\n9. text that is not English');
 {
   const french = 'Je voudrais vous remercier pour votre message et pour tout '
     + 'le travail accompli pendant cette periode difficile mais nous devons '
@@ -178,7 +202,7 @@ console.log('\n8. text that is not English');
      names(misspelled('cloes daeal quik')));
 }
 
-console.log('\n9. it stays fast enough to run on a keystroke');
+console.log('\n10. it stays fast enough to run on a keystroke');
 {
   const prose = 'The quick brown fox jumps over the lazy dog and then writes '
     + 'a long considered email about the quarterly roadmap. ';
@@ -193,7 +217,7 @@ console.log('\n9. it stays fast enough to run on a keystroke');
   }
 }
 
-console.log('\n10. surviving the trip from the worker to a frame');
+console.log('\n11. surviving the trip from the worker to a frame');
 {
   /* chrome.runtime.sendMessage serialises the reply, so the word list makes a
    * round trip through JSON on its way to each frame. This cannot be driven
@@ -228,7 +252,7 @@ console.log('\n10. surviving the trip from the worker to a frame');
      fresh.window.__rbChecker.loadDictionary(WORDS, WORD_COUNT) === WORD_COUNT);
 }
 
-console.log('\n11. the generated file itself');
+console.log('\n12. the generated file itself');
 {
   const tokens = WORDS.split(' ');
   ok(`${tokens.length} tokens, one per word`, tokens.length === WORD_COUNT);
