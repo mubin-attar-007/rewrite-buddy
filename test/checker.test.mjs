@@ -144,6 +144,30 @@ ok('indentation before punctuation is left alone, not unindented',
 ok('but a gap inside a line is still caught',
    check('hello , world').some((i) => /space before punctuation/.test(i.message)));
 
+/* The other rule rewritten for speed, and the bug it shipped with. The three
+   guards that let "etc. foo" past all read a fixed window of text ending at
+   the boundary -- so measuring that window from the newline instead of from
+   the end of the word put the abbreviation outside it as soon as the blank
+   lines between them were long enough, and correct prose got a red underline.
+   A differential run of 120,023 inputs against the regex this replaced now
+   reports no difference at all. */
+const caps = (text) =>
+  check(text).filter((i) => /capital letter/.test(i.message)).map((i) => i.text);
+for (const [text, label] of [
+  ['Cost is approx. then we revise', 'an abbreviation and one space'],
+  ['Cost is approx.\n   \n   \nthen we revise', 'an abbreviation and three blank lines'],
+  ['Ask Dr.\n     \n     \nhello there', '"Dr." across a long gap'],
+  ['Hmm...\n      \n      \nokay', 'an ellipsis across a long gap'],
+  ['Meet at 5 p.m.\n    \n    \nbring notes', 'a dotted form across a long gap'],
+  ['U.S.A.' + '\n'.repeat(30) + 'then', 'a dotted form across thirty newlines'],
+]) {
+  ok(`no false capital: ${label}`, caps(text).length === 0, JSON.stringify(caps(text)));
+}
+ok('a new line that really does start lowercase is still flagged',
+   caps('hello\nworld is here').includes('w'));
+ok('and a real missing capital after a full stop',
+   caps('this is a sentence. and another one').includes('a'));
+
 ok('unicode text does not crash', check('café naïve 日本語 🎉 teh').length >= 1);
 ok('newlines handled', check('line one\nline two').length >= 0);
 

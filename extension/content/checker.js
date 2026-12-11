@@ -12,6 +12,14 @@
  * Exposed as window.__rbChecker so the content script and the tests share it.
  */
 (() => {
+  /* Running twice has to be harmless. These files are injected on demand into
+     tabs that were already open when the extension was installed, and Chrome
+     then runs its own declarative pass over the same frame as the page
+     finishes loading. Without this, that second pass replaced __rbChecker with a
+     fresh one -- and live.js, which does have a guard, kept its "already
+     asked" flag and never requested the word list again, so spell checking
+     quietly died for the rest of the page's life. */
+  if (window.__rbChecker) return;
   const SPELLING = {
     teh: 'the', adn: 'and', nad: 'and', hte: 'the', taht: 'that', thsi: 'this',
     recieve: 'receive', recieved: 'received', recieving: 'receiving',
@@ -416,7 +424,17 @@
        * a frozen tab.
        */
       const SUGGEST_LIMIT = 80;
-      const sampled = unknown.slice(0, SUGGEST_LIMIT);
+      /* Every Nth, not the first 80. The gate below reads this list's hit rate
+       * as an estimate for the whole text, and the first 80 unknown words of a
+       * document are a positional prefix rather than a sample of it: a message
+       * that opens with a run of ordinary typos and then continues in French
+       * would have cleared the gate on the strength of its opening. A stride
+       * costs exactly the same and estimates the whole population.
+       *
+       * Nothing the user sees depends on which ones were searched: live.js
+       * searches on demand for whichever word they actually click. */
+      const stride = Math.max(1, Math.ceil(unknown.length / SUGGEST_LIMIT));
+      const sampled = unknown.filter((_, i) => i % stride === 0);
       /* Searching two edits out costs the square of one, so it is only
        * affordable while the unknown words are few -- which is the case for
        * text that is English with typos in it, and not the case for text that
@@ -552,24 +570,33 @@
      * beginning of the text, at the beginning of a line, or after . ! or ?
      * followed by at least one space. */
     let boundary = 'start';   // 'start' | 'line' | 'stop' | null
-    let boundaryAt = 0;
     let spaced = false;       // whitespace seen since that boundary
+    /* The last character that was not whitespace. The three guards below all
+     * ask the same question -- did a word end in a period just before this gap
+     * -- so they have to look at the end of the word, not at the start of the
+     * gap. Measuring from the newline instead put "approx." out of the window
+     * once the blank lines between the two were long enough, and correct prose
+     * got a red underline. */
+    let lastSolid = -1;
     for (let i = 0; i < text.length; i += 1) {
       const ch = text[i];
-      if (ch === '\n') { boundary = 'line'; boundaryAt = i; spaced = false; continue; }
+      if (ch === '\n') { boundary = 'line'; spaced = false; continue; }
       if (WS.test(ch)) { spaced = true; continue; }
       if (ch === '.' || ch === '!' || ch === '?') {
-        boundary = 'stop'; boundaryAt = i; spaced = false; continue;
+        boundary = 'stop'; spaced = false; lastSolid = i; continue;
       }
       const opensSentence = (boundary === 'start' && !spaced)
         || boundary === 'line'
         || (boundary === 'stop' && spaced);
       boundary = null;
       spaced = false;
+      const endedAt = lastSolid;
+      lastSolid = i;
       if (!opensSentence || ch < 'a' || ch > 'z') continue;
 
       // Skip "etc. foo" and similar: the period belonged to an abbreviation.
-      const before = text.slice(Math.max(0, boundaryAt - 14), boundaryAt + 1);
+      const before = endedAt < 0
+        ? '' : text.slice(Math.max(0, endedAt - 14), endedAt + 1);
       const abbr = before.match(/([A-Za-z]+)\.\s*$/);
       if (abbr && ABBREVIATIONS.has(abbr[1].toLowerCase())) continue;
       // Dotted forms: p.m., a.m., e.g., i.e., U.S.A.

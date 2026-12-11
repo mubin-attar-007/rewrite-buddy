@@ -12,6 +12,16 @@
  */
 (() => {
   if (window.__rbLive) return;
+
+  /* The manifest sets match_about_blank:false, so Chrome never puts us in an
+   * about:blank or srcdoc frame. Programmatic injection -- which is how a tab
+   * that was already open when the extension was installed gets the engine --
+   * has no equivalent option, so the rule belongs here instead: such a frame
+   * reads its own hostname as the empty string, which is in nobody's "turned
+   * off on these sites" list, so underlining would start on a site the user
+   * had switched off. */
+  if (window.location.protocol === 'about:') return;
+
   window.__rbLive = true;
 
   const DEBOUNCE_TYPING = 550;
@@ -46,6 +56,12 @@
   let card = null;          // suggestion popover
   let checkTimer = 0;
   let drawPending = false;
+  /* False until the first check has actually run. The popup asks this frame
+   * what it is seeing, and it may ask the instant after injecting us into a
+   * tab that was already open -- at which point `attached` is still null and
+   * `issues` is still empty, which would be reported as "no text field", or a
+   * green "no suggestions" for a page full of mistakes. */
+  let booted = false;
 
   const checker = () => window.__rbChecker;
   const overlay = () => window.__rbUnderline;
@@ -55,13 +71,22 @@
 
   /* ------------------------------- settings ------------------------------- */
 
+  /* Bumped on every call. Two settings changes in quick succession -- the
+   * popup's dialect select fires one per arrow key -- mean two reads in
+   * flight, and the storage reply that arrives second is not necessarily the
+   * newer one. A stale reply installing stale settings is how the underlines
+   * end up drawn for a dialect the user has already moved away from. */
+  let prefsToken = 0;
+
   async function loadPrefs() {
+    const token = (prefsToken += 1);
     let s = {};
     try {
       ({ settings: s = {} } = await chrome.storage.local.get('settings'));
     } catch {
       s = {};
     }
+    if (token !== prefsToken) return enabled;   // a newer read has overtaken us
     /* The goal profile is resolved here, once per settings change, rather than
      * on every keystroke: it is pure table lookup but it runs for every field
      * on the page and the result cannot change between checks. */
@@ -254,11 +279,13 @@
       // An empty field gets no badge; a long or clean one still does, because
       // the badge is also how the user reaches the document statistics.
       if (model.text) badge()?.show(attached, [], model.text); else badge()?.hide();
+      booted = true;
       return;
     }
 
     const before = issues.length;
     issues = engine.check(model.text, checkOptions).filter((i) => !ignored.has(keyOf(i)));
+    booted = true;
     /* Tone reads the same text the checker just read, on the same tick, so the
      * badge can never show a tone for one version of the field and a count for
      * another. It is pure arithmetic over word lists -- no network, no model. */
@@ -416,6 +443,21 @@
 
   function openCard(issue, fromKeyboard = false) {
     closeCard();
+    /* check() searches for spelling suggestions for a bounded number of the
+     * unknown words it finds, because searching for all of them on every
+     * keystroke froze the tab. The rest arrive here with none -- and the card
+     * then said "X is not in the dictionary" with no fix and an invitation to
+     * add it, which is how a genuine typo gets whitelisted forever.
+     *
+     * One word, once, when somebody actually looks at it, costs about a
+     * millisecond. Do it here instead. */
+    if (issue.type === 'spelling' && !(issue.replacements || []).length) {
+      const engine = checker();
+      if (engine?.suggest && engine.hasDictionary()) {
+        issue.replacements = engine.suggest(issue.text, 3, true);
+      }
+    }
+
     card = { ...buildCard(), issue, returnFocusTo: document.activeElement };
     card.msg.textContent = issue.message;
 
@@ -849,6 +891,8 @@
       if (msg?.type !== 'rewrite-buddy:status') return false;
       respond({
         ok: true,
+        /* Whether the three fields below mean anything yet. See `booted`. */
+        ready: booted,
         enabled,
         attached: !!attached,
         issues: issues.length,
@@ -868,11 +912,23 @@
   loadPrefs().then((on) => {
     enabled = on;
     if (enabled) start();
+    /* Checking is off, or there was nothing focused to attach to: no first
+     * check is coming, so what we would report is already the true answer. */
+    if (!enabled || !attached) booted = true;
   });
 
-  /* What a check actually depends on. Compared across a settings change to
-   * tell "the user switched a rule off" from "we just saved a dismissal". */
-  const checkSignature = () => JSON.stringify([checkOptions, toneOn, goals]);
+  /* Everything a check reads. Compared across a settings change to tell "the
+   * user changed something" from "we just wrote to storage ourselves".
+   *
+   * The dismissed list belongs in here. Leaving it out on the theory that a
+   * dismissal would cause a pointless re-check was wrong twice over: the
+   * dismissal path adds to `ignored` before it writes, so the signature has
+   * already moved by the time the storage event arrives and nothing extra
+   * runs -- and leaving it out meant "Restore dismissed suggestions" in the
+   * settings page reported success while the open tab kept showing the
+   * reduced set. */
+  const checkSignature = () =>
+    JSON.stringify([checkOptions, toneOn, goals, [...ignored].sort()]);
 
   try {
     chrome.storage.onChanged.addListener((changes, area) => {

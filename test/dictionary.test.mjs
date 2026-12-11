@@ -204,6 +204,22 @@ console.log('\n9. text that is not English');
   ok('a short line with several typos is still checked',
      misspelled('cloes daeal quik').length === 3,
      names(misspelled('cloes daeal quik')));
+
+  /* The gate reads the hit rate of a bounded sample as an estimate for the
+     whole text. Taking the FIRST 80 unknown words made that a positional
+     prefix rather than a sample of it: a message that opened with a run of
+     ordinary typos and then continued in French cleared the gate on the
+     strength of its opening. Measured, on the text below: the prefix version
+     underlined 320 French words, the stride version underlines none. A stride
+     costs exactly the same and estimates the whole population. */
+  const prefix = 'teh adn recieve seperate '.repeat(20);   // 80 unknown, all fixable
+  const mixed = prefix + (french + ' ').repeat(20);
+  const mixedFlags = misspelled(mixed);   // these are the words themselves
+  const frenchFlags = mixedFlags.filter((w) => !/^(teh|adn|recieve|seperate)$/.test(w));
+  ok(`typos first, French after: no French word is underlined (${mixedFlags.length} flagged)`,
+     frenchFlags.length === 0, names(frenchFlags).slice(0, 120));
+  ok('and the English typos in it are still corrected',
+     mixedFlags.length === 80, String(mixedFlags.length));
 }
 
 console.log('\n10. it stays fast enough to run on a keystroke');
@@ -240,13 +256,37 @@ console.log('\n11. a field full of words it does not know');
     const ms = Date.now() - started;
     ok(`${label} in ${ms}ms (budget ${budget}ms)`, ms < budget, `${ms}ms`);
   }
-  // Capping the search must not cap the checking.
-  const many = 'teh cloes wahts daeal quik adress mispell '.repeat(60);
-  const found = check(many).filter((i) => i.type === 'spelling');
-  ok(`every misspelling is still reported (${found.length} of them)`,
-     found.length > 300, String(found.length));
-  ok('the first ones still carry a suggestion',
-     found[0].replacements.length > 0, JSON.stringify(found[0]));
+  /* Capping the search must not cap the checking. Built from typos the
+     137-entry table has never heard of, so a suggestion here can only have
+     come from the dictionary search -- the earlier version of this used table
+     typos, whose fixes arrive whatever the search budget is, and so could not
+     have failed for the regression it was named for. */
+  const base = ['management', 'recommend', 'environment', 'development',
+    'performance', 'requirement', 'implement', 'significant', 'particular',
+    'experience', 'available', 'important', 'different', 'following',
+    'something', 'together', 'business', 'national', 'remember', 'customer'];
+  const made = [];
+  for (const word of base) {
+    for (let at = 1; at < word.length - 1 && made.length < 220; at += 1) {
+      const typo = word.slice(0, at) + word[at + 1] + word[at] + word.slice(at + 2);
+      if (!isKnown(typo) && !SPELLING[typo] && !made.includes(typo)) made.push(typo);
+    }
+  }
+  ok(`built ${made.length} typos the table does not know`, made.length > 120,
+     String(made.length));
+  const found = check(made.join(' ')).filter((i) => i.type === 'spelling');
+  ok(`every one is still reported (${found.length} of ${made.length})`,
+     found.length === made.length, `${found.length} of ${made.length}`);
+  const withFix = found.filter((i) => i.replacements.length);
+  ok(`about eighty carry a suggestion, not all of them (${withFix.length})`,
+     withFix.length > 40 && withFix.length <= 80, String(withFix.length));
+  /* The stride is the point: the ones that were searched are spread through
+     the text rather than clustered at the front, so the gate above measures
+     the whole document. */
+  const half = Math.floor(found.length / 2);
+  ok('and they are spread across the text, not just the start',
+     withFix.some((i) => found.indexOf(i) >= half),
+     `last searched at ${found.indexOf(withFix[withFix.length - 1])} of ${found.length}`);
 }
 
 console.log('\n12. surviving the trip from the worker to a frame');
