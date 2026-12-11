@@ -58,16 +58,30 @@ def _merge(base: dict, patch: dict) -> dict:
 
 
 def load_config() -> dict:
+    """The saved settings, or the defaults. Never raises.
+
+    This runs before anything else in App.__init__ -- before the Tk root
+    exists, and the shipped build is --windowed, so it has no console either. An
+    exception here is an app that does not start and cannot say why. Every way a
+    file can be unusable has to land on the defaults:
+
+      - not there at all                      FileNotFoundError
+      - unreadable, locked, a directory       OSError
+      - not valid UTF-8 (half-written)        UnicodeDecodeError
+      - not valid JSON                        json.JSONDecodeError
+      - valid JSON but not an object          the isinstance check below
+    """
     try:
         with open(config_path(), encoding="utf-8") as fh:
-            return _merge(DEFAULTS, json.load(fh))
+            saved = json.load(fh)
     except FileNotFoundError:
         return dict(DEFAULTS)
     except (json.JSONDecodeError, UnicodeDecodeError, OSError):
-        # A corrupt config should not stop the app from starting. UnicodeDecodeError
-        # belongs here too: a file half-written by something else is not valid
-        # UTF-8, and that is not a JSONDecodeError.
         return dict(DEFAULTS)
+    if not isinstance(saved, dict):
+        # `["provider", "ollama"]` or `42` is valid JSON that _merge cannot walk.
+        return dict(DEFAULTS)
+    return _merge(DEFAULTS, saved)
 
 
 def save_config(cfg: dict) -> Path:

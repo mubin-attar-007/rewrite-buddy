@@ -40,6 +40,7 @@ import sys
 import tempfile
 import time
 
+import core
 import winapi
 
 TOKEN = "RBSmoke" + "".join(random.choices(string.ascii_uppercase, k=6))
@@ -66,22 +67,66 @@ def ours() -> bool:
 
 
 def guard():
-    """Refuse to send a keystroke unless our own window will receive it."""
-    if not ours():
+    """Refuse to send a keystroke unless our own Notepad will receive it."""
+    if ours():
+        return
+    front = winapi.window_title(winapi.get_foreground_window())
+    if front in ("Program Manager", "", None):
+        # Nothing is really in front, and Windows refuses SetForegroundWindow
+        # to a process that is not already there -- the same foreground lock
+        # that makes two checks in test_e2e.py skip. It is not a fault in the
+        # app: _paste checks for exactly this and leaves the rewrite on the
+        # clipboard rather than typing into the wrong window.
         raise SystemExit(
-            "  ABORT  foreground is "
-            f"{winapi.window_title(winapi.get_foreground_window())!r}, not this "
-            "test's Notepad. Nothing was typed.")
+            "  ABORT  Windows will not bring any window to the front right now "
+            f"(the desktop holds focus: {front!r}).\n"
+            "         Click on an ordinary application window first, then run "
+            "this again.")
+    raise SystemExit(
+        f"  ABORT  foreground is {front!r}, not this test's Notepad. "
+        "Nothing was typed.")
+
+
+def guard_panel(pids):
+    """The same refusal for the keystrokes aimed at the rewrite panel.
+
+    The panel is overrideredirect, so it has no title to match -- it has to be
+    identified by the process that owns it. Esc is harmless almost anywhere;
+    Ctrl+Enter is not. It sends the message in Teams, Slack and Outlook, and it
+    is sent seven seconds after the panel opened, which is plenty of time for a
+    notification to take the foreground. Without this the test would do the
+    exact thing its docstring says it aborts rather than risk.
+    """
+    pid = winapi.foreground_pid()
+    if pid not in pids:
+        raise SystemExit(
+            "  ABORT  the rewrite panel lost focus to "
+            f"{winapi.window_title(winapi.get_foreground_window())!r} (pid {pid}). "
+            "Nothing was typed.")
+
+
+HOTKEY = winapi.Hotkey.parse(core.load_config()["hotkey"])
+
+MODIFIER_KEYS = [
+    (winapi.MOD_CONTROL, winapi.VK_CONTROL),
+    (winapi.MOD_ALT, winapi.VK_MENU),
+    (winapi.MOD_SHIFT, winapi.VK_SHIFT),
+    (winapi.MOD_WIN, winapi.VK_LWIN),
+]
 
 
 def send_hotkey():
-    """Ctrl+Alt+K, the way a keyboard sends it."""
+    """The hotkey the running app is actually configured with, not Ctrl+Alt+K.
+
+    Someone who changed it in Settings would otherwise watch this test press a
+    combination nothing is listening for and report that the hotkey is broken.
+    """
     ev = winapi._key_event
-    winapi._send([
-        ev(winapi.VK_CONTROL, up=False), ev(winapi.VK_MENU, up=False),
-        ev(ord("K"), up=False), ev(ord("K"), up=True),
-        ev(winapi.VK_MENU, up=True), ev(winapi.VK_CONTROL, up=True),
-    ])
+    held = [vk for bit, vk in MODIFIER_KEYS if HOTKEY.modifiers & bit]
+    seq = [ev(vk, up=False) for vk in held]
+    seq += [ev(HOTKEY.vk, up=False), ev(HOTKEY.vk, up=True)]
+    seq += [ev(vk, up=True) for vk in reversed(held)]
+    winapi._send(seq)
 
 
 def send_key(vk: int, ctrl: bool = False):
@@ -131,20 +176,30 @@ if not pids:
         "this test drives the tray app, it does not launch it.")
 # A one-file PyInstaller build is two processes: the bootloader and the real
 # app. Which one owns the windows is not ours to assume.
-print(f"\nRewriteBuddy processes: {pids}")
+print(f"\nRewriteBuddy processes: {pids}; hotkey {HOTKEY.label}")
 
 real_clipboard = winapi.get_clipboard_text()
 with open(DOC, "w", encoding="utf-8") as fh:
     fh.write(TYPO)
 notepad = subprocess.Popen(["notepad.exe", DOC])
-time.sleep(2.0)
-check("this test's own Notepad window is foreground", ours(),
-      repr(winapi.window_title(winapi.get_foreground_window())))
-guard()
-
-before = {pid: set(winapi.visible_windows_for_pid(pid)) for pid in pids}
 
 try:
+    # Do not assume it takes the foreground in any fixed time: the tray app
+    # launching a moment ago, or its "Running" notification, can hold focus --
+    # and then the guard aborts a run that was fine. Windows also refuses
+    # SetForegroundWindow to a process that is not already in front, so this
+    # can genuinely fail; it has to abort rather than type somewhere else.
+    deadline = time.time() + 8.0
+    while time.time() < deadline and not ours():
+        refocus_notepad(notepad.pid)
+        time.sleep(0.3)
+    # guard() aborts with an explanation; a refusal is not a failed check, so
+    # it must not be recorded as one.
+    guard()
+    check("this test's own Notepad window is foreground", True)
+
+    before = {pid: set(winapi.visible_windows_for_pid(pid)) for pid in pids}
+
     print("\n1. hotkey, then Esc: the clipboard comes back")
     winapi.set_clipboard_text(SENTINEL)
     guard()
@@ -165,9 +220,8 @@ try:
         raise SystemExit("  ABORT  the hotkey opened nothing. Nothing further typed.")
 
     time.sleep(0.6)
-    check("the panel took focus, so Esc and Ctrl+Enter will reach it",
-          winapi.window_pid(winapi.get_foreground_window()) in pids,
-          repr(winapi.window_title(winapi.get_foreground_window())))
+    guard_panel(pids)
+    check("the panel took focus, so Esc and Ctrl+Enter will reach it", True)
     send_key(VK_ESCAPE)
     time.sleep(1.2)
     check("the panel closed", not (set(winapi.visible_windows_for_pid(owner)) & panel))
@@ -192,6 +246,9 @@ try:
 
     print("  waiting for the model...")
     time.sleep(7.0)
+    # Seven seconds is long enough for a notification to steal the foreground,
+    # and Ctrl+Enter sends the message in every chat app there is.
+    guard_panel(pids)
     send_key(VK_RETURN, ctrl=True)          # Ctrl+Enter = Replace
     time.sleep(2.5)
 

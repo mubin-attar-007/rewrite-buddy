@@ -45,9 +45,19 @@ def request_timeout(cfg: dict) -> float:
     config file is hand-editable: 0 would make every request fail instantly and
     a stray large number would hang the app with no way out but the tray.
     """
+    raw = cfg.get("requestTimeout")
+    if raw is None or raw == "":
+        return 90.0
     try:
-        value = float(cfg.get("requestTimeout") or 90)
+        value = float(raw)
     except (TypeError, ValueError):
+        return 90.0
+    # `0` and `"0"` used to disagree -- one was falsy and fell back to 90, the
+    # other parsed and hit the floor. Neither is what the user meant by 0, and
+    # a setting that depends on whether you quoted it is a trap.
+    if value != value:              # NaN, which no comparison below catches
+        return 90.0
+    if value <= 0:
         return 90.0
     return max(5.0, min(value, 600.0))
 

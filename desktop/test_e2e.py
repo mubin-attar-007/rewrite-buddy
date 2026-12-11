@@ -180,7 +180,9 @@ else:
     seq_before = winapi.clipboard_sequence()
 
     winapi.release_modifiers()
-    winapi.send_ctrl("c")
+    # The return value is the contract test_core.py cannot exercise without a
+    # window of its own: here there is one, and it has focus.
+    check("send_ctrl reports the copy as delivered", winapi.send_ctrl("c") is True)
 
     deadline = time.time() + 1.5
     copied = False
@@ -206,7 +208,7 @@ else:
         pump(root, 0.15)
 
         winapi.release_modifiers()
-        winapi.send_ctrl("v")
+        check("and reports the paste as delivered", winapi.send_ctrl("v") is True)
         pump(root, 0.8)
 
         content = box.get("1.0", "end-1c")

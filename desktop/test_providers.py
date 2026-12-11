@@ -250,7 +250,16 @@ check("nonsense falls back instead of raising",
       providers.request_timeout({"requestTimeout": "soon"}) == 90.0)
 check("zero cannot make every request fail instantly",
       providers.request_timeout({"requestTimeout": 0}) == 90.0)
-check("a negative is floored", providers.request_timeout({"requestTimeout": -5}) == 5.0)
+# It used to matter whether you quoted it: 0 was falsy and fell back to 90, "0"
+# parsed and hit the 5s floor. A setting that depends on the quotes is a trap.
+check("and a quoted zero means the same thing",
+      providers.request_timeout({"requestTimeout": "0"}) == 90.0)
+check("a negative is not treated as a timeout at all",
+      providers.request_timeout({"requestTimeout": -5}) == 90.0)
+check("nor is a blank left in the config file",
+      providers.request_timeout({"requestTimeout": ""}) == 90.0)
+check("NaN falls back rather than sliding to the floor",
+      providers.request_timeout({"requestTimeout": float("nan")}) == 90.0)
 check("an absurd value cannot hang the app for a day",
       providers.request_timeout({"requestTimeout": 99999}) == 600.0)
 

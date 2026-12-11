@@ -119,27 +119,56 @@ class ClipboardApp(rewrite_buddy.App):
     def __init__(self, restore=True, maxChars=20):
         self.cfg = {"restoreClipboard": restore, "maxChars": maxChars}
         self.saved_clipboard = "the user's own text"
+        self.clipboard_held = True
+        self.clipboard_seq = winapi.clipboard_sequence()
         self.panel = None
         self.written = []
+        self.closed = False
+        self.logged = []
+        self.log = _FakeLog(self.logged)
         self._stop_stream = threading.Event()
 
     def _close_panel(self):
         self.closed = True
 
 
-def with_fake_clipboard(app, fn):
-    real = rewrite_buddy.winapi.set_clipboard_text
+class _FakeLog:
+    """The App logs when it declines to restore; nothing here reads a file."""
+
+    def __init__(self, sink):
+        self.sink = sink
+
+    def info(self, *a, **k):
+        self.sink.append(("info", a))
+
+    def warning(self, *a, **k):
+        self.sink.append(("warning", a))
+
+
+def with_fake_clipboard(app, fn, moved=False):
+    """Stub both halves: what we write, and whether the clipboard has moved on.
+
+    `moved=True` is the user copying something of their own while the panel sat
+    open -- the case where putting our text back would be the same theft in the
+    other direction.
+    """
+    real_set = rewrite_buddy.winapi.set_clipboard_text
+    real_seq = rewrite_buddy.winapi.clipboard_sequence
     rewrite_buddy.winapi.set_clipboard_text = lambda t: app.written.append(t) or True
+    rewrite_buddy.winapi.clipboard_sequence = lambda: (
+        app.clipboard_seq + 1 if moved else app.clipboard_seq)
     try:
         fn()
     finally:
-        rewrite_buddy.winapi.set_clipboard_text = real
+        rewrite_buddy.winapi.set_clipboard_text = real_set
+        rewrite_buddy.winapi.clipboard_sequence = real_seq
 
 
 app = ClipboardApp()
 with_fake_clipboard(app, lambda: app._dismiss_panel())
 check("closing the panel puts the old clipboard back",
       app.written == ["the user's own text"], repr(app.written))
+check("and tears the panel down as well", app.closed is True)
 check("and does not put it back twice", app.saved_clipboard is None)
 
 app = ClipboardApp()
@@ -171,11 +200,32 @@ with_fake_clipboard(app, lambda: app._restore_clipboard("something else"))
 check("a caller's own saved value is honoured",
       app.written == ["something else"], repr(app.written))
 
+# The panel has no timeout and no close-on-focus-loss, so it can sit open while
+# the user goes off and copies something else.
+app = ClipboardApp()
+with_fake_clipboard(app, lambda: app._dismiss_panel(), moved=True)
+check("something the user copied in the meantime is not overwritten",
+      app.written == [], repr(app.written))
+check("and the decision is logged rather than silent",
+      any("moved on" in str(a) for _, a in app.logged), repr(app.logged))
+
 src = open(rewrite_buddy.__file__, encoding="utf-8").read()
+check("a second press keeps the first saved value",
+      "if not self.clipboard_held:\n                self.saved_clipboard = saved" in src)
+check("the paste is only undone if the paste happened",
+      'if not winapi.send_ctrl("v"):' in src)
+check("and the rewrite is left on the clipboard when it did not",
+      "leave the rewrite there; restoring would destroy it" in src)
+check("the copy timeout is the message that mentions administrator mode",
+      "blocks keystrokes into it" in src and
+      src.index("Nothing was copied") > src.index("another program is holding"))
 check("the too-long and no-text bail-outs both restore it",
       src.count("self._restore_clipboard(saved)") >= 3, str(src.count("self._restore_clipboard(saved)")))
-check("accept() hands the saved value to the paste thread and clears it",
-      "self.saved_clipboard = None\n        self._close_panel()" in src)
+check("accept() hands the saved value to the paste thread and clears the hold",
+      "self.saved_clipboard = None" in src and "self.clipboard_held = False" in src
+      and src.index("self.clipboard_held = False") < src.index("self._close_panel()"))
+check("the restore is skipped when the clipboard has moved on",
+      "winapi.clipboard_sequence() != seq" in src)
 
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

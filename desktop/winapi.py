@@ -329,13 +329,18 @@ def release_modifiers() -> None:
 
 
 def send_ctrl(letter: str) -> bool:
-    """Synthesise Ctrl+<letter>. False means Windows refused to deliver it.
+    """Synthesise Ctrl+<letter>. False means Windows did not deliver it.
 
-    SendInput reports how many events it inserted, and it inserts none into a
-    window of a more privileged process (an app started as administrator) or
-    while a secure desktop such as the UAC prompt is up. Silently treating that
-    as "nothing was selected" sends the user hunting for a problem with their
-    selection that does not exist.
+    SendInput returns how many events it inserted. A short count means another
+    thread is holding input through BlockInput -- which is worth telling the
+    user about, because it is transient and retrying works.
+
+    It does NOT catch the elevation case. Microsoft is explicit that a UIPI
+    block is silent: "neither GetLastError nor the return value will indicate
+    the failure was caused by UIPI blocking". So an unelevated app sending
+    keystrokes to an elevated window gets a full count and nothing happens.
+    That shows up to the caller as a copy that never lands, and it is the copy
+    timeout -- not this return value -- that has to explain it.
     """
     vk = ord(letter.upper())
     events = [

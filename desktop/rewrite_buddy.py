@@ -98,6 +98,14 @@ class App:
 
         self.target_hwnd = 0
         self.saved_clipboard = None
+        # True between taking the user's clipboard and handing it back. A
+        # second hotkey press while a panel is open must not mistake the first
+        # capture for the user's own text.
+        self.clipboard_held = False
+        # What the clipboard sequence number was when we last put something
+        # there. If it has moved on, the user has copied something themselves
+        # and ours is no longer the thing to put back.
+        self.clipboard_seq = 0
         self.original_text = ""
         self.paused = False
 
@@ -152,9 +160,13 @@ class App:
             # Ctrl+C on top of them would read as Ctrl+Alt+C in the target app.
             winapi.release_modifiers()
             if not winapi.send_ctrl("c"):
+                # A short count means another thread is holding input. Release
+                # again: the Ctrl we pressed may have gone in on its own, and a
+                # latched Ctrl affects every app on the machine.
+                winapi.release_modifiers()
                 self.root.after(0, lambda: self._notify(
-                    "Windows would not let Rewrite Buddy send Ctrl+C to that window. "
-                    "If that app is running as administrator, this one has to be too."))
+                    "Windows blocked the keystroke -- another program is holding "
+                    "input. Try the hotkey again in a moment."))
                 return
 
             deadline = time.time() + COPY_TIMEOUT
@@ -166,8 +178,16 @@ class App:
                 time.sleep(0.02)
 
             if not copied:
+                # The elevation case lands here, not in the send_ctrl check
+                # above: Microsoft documents a UIPI block as silent, so the
+                # keystroke is reported as delivered and simply does nothing.
+                # Saying only "select some text" sent a user whose selection
+                # was fine hunting for a problem that was not there.
                 self.root.after(0, lambda: self._notify(
-                    "Select some text first, then press the hotkey."))
+                    "Nothing was copied. Select some text first, then press the "
+                    "hotkey.\n\nIf that app is running as administrator, Rewrite "
+                    "Buddy has to be too -- Windows blocks keystrokes into it "
+                    "without saying so."))
                 return
 
             time.sleep(0.04)  # let the source app finish publishing formats
@@ -188,7 +208,13 @@ class App:
                 return
 
             self.target_hwnd = hwnd
-            self.saved_clipboard = saved
+            # Keep the FIRST capture's saved value. Press the hotkey again
+            # because you picked the wrong selection and `saved` is now the
+            # first capture, not anything the user ever copied.
+            if not self.clipboard_held:
+                self.saved_clipboard = saved
+                self.clipboard_held = True
+            self.clipboard_seq = winapi.clipboard_sequence()
             self.original_text = text
             self.root.after(0, self._open_panel)
         except Exception:
@@ -198,7 +224,7 @@ class App:
         finally:
             self._busy.release()
 
-    def _restore_clipboard(self, saved=_UNSET):
+    def _restore_clipboard(self, saved=_UNSET, seq=None):
         """Put back whatever the user had copied before we took the clipboard.
 
         Reading a selection out of another Windows application means pressing
@@ -206,16 +232,30 @@ class App:
         does not deliberately leave something there has to undo that, or
         pressing the hotkey and then changing your mind quietly costs them what
         they had copied -- with no hint that this app was what took it.
+
+        Not unconditionally, though. The panel has no timeout and no
+        close-on-focus-loss, so it can sit open while the user goes off and
+        copies something else; writing our text over theirs would be the same
+        theft in the other direction. The clipboard sequence number says
+        whether what we put there is still what is there.
         """
         if saved is _UNSET:
+            if not self.clipboard_held:
+                return
             saved = self.saved_clipboard
+            seq = self.clipboard_seq
+            self.clipboard_held = False
             self.saved_clipboard = None
         if saved is None or not self.cfg.get("restoreClipboard"):
             return
+        if seq is not None and winapi.clipboard_sequence() != seq:
+            self.log.info("clipboard moved on; leaving the user's own copy alone")
+            return
         try:
-            winapi.set_clipboard_text(saved)
+            if not winapi.set_clipboard_text(saved):
+                self.log.warning("could not put the user's clipboard back")
         except Exception:
-            pass
+            self.log.warning("could not put the user's clipboard back", exc_info=True)
 
     def _notify(self, message):
         if self.tray:
@@ -383,13 +423,15 @@ class App:
     def accept(self, text):
         hwnd = self.target_hwnd
         saved = self.saved_clipboard
+        seq = self.clipboard_seq
         # _paste restores it once the rewrite has landed; nothing else should.
         self.saved_clipboard = None
+        self.clipboard_held = False
         self._close_panel()
-        threading.Thread(target=self._paste, args=(hwnd, text, saved),
+        threading.Thread(target=self._paste, args=(hwnd, text, saved, seq),
                          name="paste", daemon=True).start()
 
-    def _paste(self, hwnd, text, saved):
+    def _paste(self, hwnd, text, saved, seq=None):
         """Put the rewrite back where it came from.
 
         A synthetic Ctrl+V goes wherever Windows focus actually is. Windows can
@@ -400,9 +442,10 @@ class App:
         """
         try:
             if not winapi.set_clipboard_text(text):
-                self._restore_clipboard(saved)
+                self._restore_clipboard(saved, seq)
                 self.root.after(0, lambda: self._notify("Could not write to the clipboard."))
                 return
+            mine = winapi.clipboard_sequence()
 
             winapi.focus_window(hwnd)
             time.sleep(FOCUS_SETTLE)
@@ -415,17 +458,27 @@ class App:
                 return  # leave the rewrite on the clipboard; do not restore
 
             winapi.release_modifiers()
-            winapi.send_ctrl("v")
+            if not winapi.send_ctrl("v"):
+                winapi.release_modifiers()
+                self.root.after(0, lambda: self._notify(
+                    "Windows blocked the paste -- another program is holding input. "
+                    "The rewrite is on your clipboard: press Ctrl+V where you want it."))
+                return  # leave the rewrite there; restoring would destroy it
 
             if self.cfg.get("restoreClipboard") and saved is not None:
                 time.sleep(CLIPBOARD_RESTORE_DELAY)
-                winapi.set_clipboard_text(saved)
+                # Only if the rewrite is still what is on the clipboard. If the
+                # user copied something in the meantime, that is theirs.
+                if winapi.clipboard_sequence() == mine:
+                    winapi.set_clipboard_text(saved)
         except Exception:
             traceback.print_exc()
 
     def copy_only(self, text):
         winapi.set_clipboard_text(text)
-        self.saved_clipboard = None   # the user asked for it; do not undo it
+        # The user asked for it on the clipboard; do not undo it.
+        self.saved_clipboard = None
+        self.clipboard_held = False
 
     # ------------------------------- settings --------------------------------
 

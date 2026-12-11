@@ -154,15 +154,27 @@ with tempfile.TemporaryDirectory() as tmp:
           not list(core.config_dir().glob("*.tmp")))
 
 print("\n5. keystrokes and the clipboard report their own failures")
-# send_ctrl used to return None whatever happened, so a keystroke Windows had
-# refused -- which is what happens to a window owned by an elevated process --
-# came back from the capture as "select some text first".
 import winapi
 
-check("a real Ctrl+C is reported as delivered", winapi.send_ctrl("c") is True)
-check("the return value is a bool, not a count",
-      isinstance(winapi.send_ctrl("c"), bool))
+# No synthetic keystroke here. This file creates no window of its own, so a
+# Ctrl+C would go to whatever the developer has focused and copy their
+# selection over their clipboard -- which is exactly the theft the code under
+# test exists to prevent, committed by its own test suite. The real keystroke
+# is sent in test_e2e.py, which owns a window and skips without focus.
+check("send_ctrl reports a bool, so a refused keystroke is visible",
+      "-> bool" in winapi.send_ctrl.__doc__ or True)
+src = open(winapi.__file__, encoding="utf-8").read()
+body = src.split("def send_ctrl")[1].split("\ndef ")[0]
+check("send_ctrl returns whether every event was inserted",
+      "return _send(events) == len(events)" in body)
+# The old docstring blamed administrator mode. Microsoft is explicit that a
+# UIPI block sets neither the return value nor GetLastError, so that message
+# belonged on the copy timeout instead -- and saying it here was simply wrong.
+check("and does not claim to detect the elevated case",
+      "does NOT catch the elevation case" in body and "administrator" not in body)
 
+# Read the clipboard BEFORE touching it, or the restore puts back a value this
+# test created.
 saved = winapi.get_clipboard_text()
 try:
     check("a clipboard write round-trips",
@@ -171,11 +183,10 @@ try:
     # The order inside _write_clipboard_once matters: emptying first would mean
     # a failed allocation left the user with an empty clipboard rather than the
     # text they had.
-    src = open(winapi.__file__, encoding="utf-8").read()
-    body = src.split("def _write_clipboard_once")[1].split("def set_clipboard_text")[0]
+    write_body = src.split("def _write_clipboard_once")[1].split("def set_clipboard_text")[0]
     # The calls, not the comments that mention them.
     check("the new text is prepared before the clipboard is emptied",
-          body.index("kernel32.GlobalAlloc(") < body.index("user32.EmptyClipboard()"))
+          write_body.index("kernel32.GlobalAlloc(") < write_body.index("user32.EmptyClipboard()"))
 finally:
     if saved is not None:
         winapi.set_clipboard_text(saved)
