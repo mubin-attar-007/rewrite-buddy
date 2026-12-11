@@ -404,12 +404,26 @@
         unknown.push({ raw, start, end, word });
       }
 
+      /* Suggestions are the expensive part: each one walks every word a
+       * single edit away. The number of unknown words, meanwhile, is
+       * unbounded -- paste a page of German and there are two thousand of
+       * them, and searching for all two thousand took a second and a half of
+       * blocked main thread on every keystroke.
+       *
+       * So the search runs for a bounded number of them and the rest are
+       * reported without a suggestion. Nobody is reading the four hundredth
+       * underline's suggested fix, and a suggestion nobody reads is not worth
+       * a frozen tab.
+       */
+      const SUGGEST_LIMIT = 80;
+      const sampled = unknown.slice(0, SUGGEST_LIMIT);
       /* Searching two edits out costs the square of one, so it is only
        * affordable while the unknown words are few -- which is the case for
        * text that is English with typos in it, and not the case for text that
        * is not English at all. */
       const deep = unknown.length <= 8;
-      for (const found of unknown) found.fixes = suggest(found.word, 3, deep);
+      for (const found of unknown) found.fixes = [];
+      for (const found of sampled) found.fixes = suggest(found.word, 3, deep);
 
       /* A wall of red underlines across somebody's French is worse than no
        * help at all, so text that is not English is left alone. Three things
@@ -434,10 +448,10 @@
        * wrong that way shows somebody an underline they did not want, and
        * being wrong the other way silently stops doing the job.
        */
-      const stranded = unknown.filter((u) => !u.fixes.length).length;
+      const stranded = sampled.filter((u) => !u.fixes.length).length;
       const notEnglish = considered >= 25
         && unknown.length / considered > 0.40
-        && stranded / unknown.length > 0.15;
+        && stranded / sampled.length > 0.15;
 
       if (!notEnglish) {
         for (const { raw, start, end, word, fixes } of unknown) {
@@ -498,11 +512,26 @@
     }
 
     // --- spacing around punctuation --------------------------------------
-    const spaceBefore = /\s+([,;:!?.])/g;
-    while ((m = spaceBefore.exec(text)) !== null) {
-      if (text.slice(m.index, m.index + m[0].length).includes('\n')) continue;
-      add(m.index, m.index + m[0].length, TYPE.STYLE,
-          'Remove the space before punctuation.', [m[1]]);
+    /* Found by walking back from the punctuation, not forward from the space.
+     * The obvious /\s+([,;:!?.])/ reads a run of whitespace greedily and then
+     * backtracks through all of it looking for the punctuation, once per
+     * starting position -- so a field holding a few thousand blank lines took
+     * the best part of a second to check, every keystroke. Walking back
+     * touches each space once. */
+    const WS = /\s/;
+    const punctuation = /[,;:!?.]/g;
+    while ((m = punctuation.exec(text)) !== null) {
+      let from = m.index;
+      while (from > 0 && WS.test(text[from - 1])) from -= 1;
+      if (from === m.index) continue;
+      /* A run that reaches back through a line break is that line's
+       * indentation, not a gap before a comma, and "remove the space" would
+       * silently unindent the line. Walking back over spaces and tabs alone
+       * is NOT the same test: it stops AT the newline and so reports exactly
+       * the indentation we must not touch. */
+      if (text.slice(from, m.index).includes('\n')) continue;
+      add(from, m.index + 1, TYPE.STYLE,
+          'Remove the space before punctuation.', [m[0]]);
     }
 
     const missingSpace = /([,;:])(?=[A-Za-z])/g;
@@ -516,11 +545,31 @@
     }
 
     // --- sentence capitalisation -----------------------------------------
-    const sentenceRe = /(^|[.!?]\s+|\n\s*)([a-z])/g;
-    while ((m = sentenceRe.exec(text)) !== null) {
-      const letterAt = m.index + m[1].length;
+    /* One pass over the characters rather than /(^|[.!?]\s+|\n\s*)([a-z])/,
+     * for the same reason as the rule above: both of that pattern's
+     * whitespace runs backtrack across the whole of a long run of blank
+     * lines. The semantics are unchanged -- a sentence starts at the
+     * beginning of the text, at the beginning of a line, or after . ! or ?
+     * followed by at least one space. */
+    let boundary = 'start';   // 'start' | 'line' | 'stop' | null
+    let boundaryAt = 0;
+    let spaced = false;       // whitespace seen since that boundary
+    for (let i = 0; i < text.length; i += 1) {
+      const ch = text[i];
+      if (ch === '\n') { boundary = 'line'; boundaryAt = i; spaced = false; continue; }
+      if (WS.test(ch)) { spaced = true; continue; }
+      if (ch === '.' || ch === '!' || ch === '?') {
+        boundary = 'stop'; boundaryAt = i; spaced = false; continue;
+      }
+      const opensSentence = (boundary === 'start' && !spaced)
+        || boundary === 'line'
+        || (boundary === 'stop' && spaced);
+      boundary = null;
+      spaced = false;
+      if (!opensSentence || ch < 'a' || ch > 'z') continue;
+
       // Skip "etc. foo" and similar: the period belonged to an abbreviation.
-      const before = text.slice(Math.max(0, m.index - 14), m.index + 1);
+      const before = text.slice(Math.max(0, boundaryAt - 14), boundaryAt + 1);
       const abbr = before.match(/([A-Za-z]+)\.\s*$/);
       if (abbr && ABBREVIATIONS.has(abbr[1].toLowerCase())) continue;
       // Dotted forms: p.m., a.m., e.g., i.e., U.S.A.
@@ -528,8 +577,8 @@
       // An ellipsis usually suspends a sentence rather than ending it:
       // "Hmm... okay" is not a missing capital.
       if (/\.\.+\s*$/.test(before)) continue;
-      add(letterAt, letterAt + 1, TYPE.GRAMMAR,
-          'Start the sentence with a capital letter.', [m[2].toUpperCase()]);
+      add(i, i + 1, TYPE.GRAMMAR,
+          'Start the sentence with a capital letter.', [ch.toUpperCase()]);
     }
 
     /* Phrase corrections run before the style layer and after spelling. The
@@ -583,5 +632,10 @@
   window.__rbChecker = {
     check, applyIssue, shiftIssues, dictionarySet, TYPE, SPELLING,
     loadDictionary, hasDictionary, isKnown, suggest, edits1,
+    /* Declared here, the way rules.js and phrases.js declare theirs, so the
+       options page can offer a switch for it. A word list is a judgement call
+       like any other rule: somebody writing code in a comment box wants the
+       underlines off without losing the style checks as well. */
+    RULE_IDS: ['spelling'],
   };
 })();

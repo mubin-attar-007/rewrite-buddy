@@ -493,6 +493,39 @@ function run() {
   }
 
   /* -------------------------------- cleanup ------------------------------- */
+  log('\n=== drawing a document full of mistakes stays cheap ===');
+  {
+    /* render() measures every issue, because hit-testing and scrolling need
+     * the geometry, but only puts the on-screen ones in the DOM. A long bad
+     * draft is the realistic worst case; a forced layout per issue would make
+     * it the slow one, and jsdom cannot tell us because it has no layout. */
+    const bad = document.createElement('textarea');
+    bad.spellcheck = false;
+    bad.style.cssText = 'font:16px/24px "Courier New",monospace;width:700px;'
+      + 'height:200px;padding:10px;display:block';
+    bad.value = 'teh recieved adn seperate occured definately wierd freind. '
+      .repeat(260).slice(0, 15000);
+    document.body.appendChild(bad);
+
+    const badIssues = C.check(bad.value);
+    check('a bad draft produces hundreds of issues', badIssues.length > 200,
+      String(badIssues.length));
+    const started = performance.now();
+    U.render({ kind: 'field', el: bad }, badIssues);
+    const ms = performance.now() - started;
+    check(`${badIssues.length} issues measured and drawn in ${ms.toFixed(0)}ms`,
+      ms < 1500, ms.toFixed(0) + 'ms');
+
+    const badHost = document.querySelector('[data-rb-underlines]');
+    const badMarks = badHost && badHost.shadowRoot
+      ? badHost.shadowRoot.querySelectorAll('.mark').length : -1;
+    check('only the visible ones reach the DOM',
+      badMarks > 0 && badMarks < badIssues.length,
+      `${badMarks} nodes for ${badIssues.length} issues`);
+    U.clear();
+    bad.remove();
+  }
+
   log('\n=== teardown ===');
   U.destroy();
   check('destroy removes the overlay', !document.querySelector('[data-rb-underlines]'));

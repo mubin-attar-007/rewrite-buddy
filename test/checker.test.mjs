@@ -121,6 +121,29 @@ ok('very long text is skipped rather than hanging',
   const ms = Date.now() - started;
   ok(`9k characters checked in ${ms}ms (must stay under one keystroke)`, ms < 150, `${ms}ms`);
 }
+/* Whitespace used to be quadratic. /\s+([,;:!?.])/ and /\n\s*([a-z])/ each
+ * read a run of whitespace greedily and then backtracked through all of it,
+ * once per starting position, so a field holding a few thousand blank lines
+ * took the best part of a second -- on a 550ms typing debounce, which means
+ * the tab stops responding while you type. Both are single-pass scans now. */
+for (const [label, text, budget] of [
+  ['19k newlines', '\n'.repeat(19000), 60],
+  ['19k spaces', ' '.repeat(19000), 60],
+  ['19k tabs', '\t'.repeat(19000), 60],
+  ['prose separated by 80 blank lines', ('Hello there friend.' + '\n'.repeat(80)).repeat(200).slice(0, 19000), 80],
+  ['a long indented block', ('   '.repeat(40) + 'hello , world\n').repeat(140).slice(0, 19000), 120],
+]) {
+  const started = Date.now();
+  check(text);
+  const ms = Date.now() - started;
+  ok(`${label} in ${ms}ms (budget ${budget}ms)`, ms < budget, `${ms}ms`);
+}
+ok('indentation before punctuation is left alone, not unindented',
+   !check('text\n    , continued').some((i) => /space before punctuation/.test(i.message)),
+   JSON.stringify(check('text\n    , continued').map((i) => i.message)));
+ok('but a gap inside a line is still caught',
+   check('hello , world').some((i) => /space before punctuation/.test(i.message)));
+
 ok('unicode text does not crash', check('café naïve 日本語 🎉 teh').length >= 1);
 ok('newlines handled', check('line one\nline two').length >= 0);
 
