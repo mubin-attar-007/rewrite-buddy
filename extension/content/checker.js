@@ -578,12 +578,18 @@
      * once the blank lines between the two were long enough, and correct prose
      * got a red underline. */
     let lastSolid = -1;
+    /* Newlines in the gap we are currently crossing. One is a line break
+     * inside a paragraph -- "we spoke with Dr." wrapping before "smith" -- and
+     * the abbreviation still reaches over it. Two is a paragraph break, and
+     * nothing reaches over that: without this, an "etc." ending one paragraph
+     * excused a missing capital at the start of the next, however far away. */
+    let gapLines = 0;
     for (let i = 0; i < text.length; i += 1) {
       const ch = text[i];
-      if (ch === '\n') { boundary = 'line'; spaced = false; continue; }
+      if (ch === '\n') { boundary = 'line'; spaced = false; gapLines += 1; continue; }
       if (WS.test(ch)) { spaced = true; continue; }
       if (ch === '.' || ch === '!' || ch === '?') {
-        boundary = 'stop'; spaced = false; lastSolid = i; continue;
+        boundary = 'stop'; spaced = false; lastSolid = i; gapLines = 0; continue;
       }
       const opensSentence = (boundary === 'start' && !spaced)
         || boundary === 'line'
@@ -591,11 +597,13 @@
       boundary = null;
       spaced = false;
       const endedAt = lastSolid;
+      const crossed = gapLines;
       lastSolid = i;
+      gapLines = 0;
       if (!opensSentence || ch < 'a' || ch > 'z') continue;
 
       // Skip "etc. foo" and similar: the period belonged to an abbreviation.
-      const before = endedAt < 0
+      const before = (endedAt < 0 || crossed > 1)
         ? '' : text.slice(Math.max(0, endedAt - 14), endedAt + 1);
       const abbr = before.match(/([A-Za-z]+)\.\s*$/);
       if (abbr && ABBREVIATIONS.has(abbr[1].toLowerCase())) continue;

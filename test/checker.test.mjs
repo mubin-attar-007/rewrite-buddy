@@ -148,20 +148,48 @@ ok('but a gap inside a line is still caught',
    guards that let "etc. foo" past all read a fixed window of text ending at
    the boundary -- so measuring that window from the newline instead of from
    the end of the word put the abbreviation outside it as soon as the blank
-   lines between them were long enough, and correct prose got a red underline.
-   A differential run of 120,023 inputs against the regex this replaced now
-   reports no difference at all. */
+   lines between them were long enough, and prose that only needed a line
+   break got a red underline.
+
+   How far that window reaches back is deliberately bounded, and this is the
+   one place the rule parts company with the regex it replaced. The gap has to
+   be nothing but whitespace, so the reach was never "anywhere earlier in the
+   document" -- but it was "across any amount of blank space", which meant an
+   "etc." at the end of one paragraph excused a lowercase start two paragraphs
+   later. One newline is a wrapped line and the abbreviation still carries
+   over it; two is a paragraph break and nothing carries over that. Rich
+   editors put a single newline between paragraphs, so the quiet case is the
+   common one.
+
+   Measured against the old regex over 9,360 generated inputs: 430 disagree,
+   402 of them a gap of two or more newlines -- this change -- and the other
+   28 cases where a repeated-word or spelling issue covers the same offset and
+   add() has always dropped the capital flag, which the comparison harness
+   does not model. */
 const caps = (text) =>
   check(text).filter((i) => /capital letter/.test(i.message)).map((i) => i.text);
 for (const [text, label] of [
   ['Cost is approx. then we revise', 'an abbreviation and one space'],
-  ['Cost is approx.\n   \n   \nthen we revise', 'an abbreviation and three blank lines'],
-  ['Ask Dr.\n     \n     \nhello there', '"Dr." across a long gap'],
-  ['Hmm...\n      \n      \nokay', 'an ellipsis across a long gap'],
-  ['Meet at 5 p.m.\n    \n    \nbring notes', 'a dotted form across a long gap'],
-  ['U.S.A.' + '\n'.repeat(30) + 'then', 'a dotted form across thirty newlines'],
+  ['Cost is approx.\n   then we revise', 'an abbreviation and a wrapped line'],
+  ['Ask Dr.\n     hello there', '"Dr." across a wrapped line'],
+  ['Hmm...\n      okay', 'an ellipsis across a wrapped line'],
+  ['Meet at 5 p.m.\n    bring notes', 'a dotted form across a wrapped line'],
+  ['U.S.A.\n          then', 'a dotted form across a long indent'],
+  ['Cost is approx.          then we revise', 'an abbreviation and ten spaces'],
 ]) {
   ok(`no false capital: ${label}`, caps(text).length === 0, JSON.stringify(caps(text)));
+}
+/* A blank line is a new paragraph, and a new paragraph needs its capital
+   whatever ended the one before it. This is the behaviour that changed. */
+for (const [text, label] of [
+  ['Cost is approx.\n   \n   \nthen we revise', 'an abbreviation, then blank lines'],
+  ['Ask Dr.\n\nhello there', '"Dr.", then a blank line'],
+  ['Hmm...\n\nokay', 'an ellipsis, then a blank line'],
+  ['Bring tools, e.g.\n\nhammers and nails', 'a dotted form, then a blank line'],
+  ['U.S.A.' + '\n'.repeat(30) + 'then', 'thirty newlines'],
+]) {
+  ok(`a new paragraph still needs its capital: ${label}`,
+     caps(text).length === 1, JSON.stringify(caps(text)));
 }
 ok('a new line that really does start lowercase is still flagged',
    caps('hello\nworld is here').includes('w'));
