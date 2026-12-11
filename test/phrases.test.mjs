@@ -17,7 +17,7 @@ function check(name, cond, extra = '') {
 
 const win = {};
 for (const f of ['rules.js', 'phrases.js']) {
-  const src = fs.readFileSync(new URL(`../content/${f}`, import.meta.url), 'utf8');
+  const src = fs.readFileSync(new URL(`../extension/content/${f}`, import.meta.url), 'utf8');
   new Function('window', src)(win);
 }
 const P = win.__rbPhrases;
@@ -375,7 +375,7 @@ console.log('\n== performance: the regex cache does its job ==');
 
 console.log('\n== it never reaches the network ==');
 {
-  const src = fs.readFileSync(new URL('../content/phrases.js', import.meta.url), 'utf8');
+  const src = fs.readFileSync(new URL('../extension/content/phrases.js', import.meta.url), 'utf8');
   check('no fetch', !/\bfetch\s*\(/.test(src));
   check('no storage', !/chrome\./.test(src));
   check('no HTML is built', !/innerHTML/.test(src));

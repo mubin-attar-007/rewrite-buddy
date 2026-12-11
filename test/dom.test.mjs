@@ -10,7 +10,7 @@
 import { JSDOM } from 'jsdom';
 import fs from 'node:fs';
 
-const SRC = fs.readFileSync(new URL('../content/content.js', import.meta.url), 'utf8');
+const SRC = fs.readFileSync(new URL('../extension/content/content.js', import.meta.url), 'utf8');
 const tick = (n = 6) => new Promise((r) => setTimeout(r, n));
 
 let pass = 0, fail = 0;

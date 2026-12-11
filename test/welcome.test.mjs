@@ -9,8 +9,8 @@
 import { JSDOM } from 'jsdom';
 import fs from 'node:fs';
 
-const HTML = fs.readFileSync(new URL('../welcome/welcome.html', import.meta.url), 'utf8');
-const JS = fs.readFileSync(new URL('../welcome/welcome.js', import.meta.url), 'utf8');
+const HTML = fs.readFileSync(new URL('../extension/welcome/welcome.html', import.meta.url), 'utf8');
+const JS = fs.readFileSync(new URL('../extension/welcome/welcome.js', import.meta.url), 'utf8');
 
 let pass = 0, fail = 0;
 function check(name, cond, extra = '') {
@@ -47,7 +47,7 @@ async function open({ settings = {}, shortcut = 'Ctrl+Shift+K',
     tabs: { create: (o) => opened.push(o.url) },
   };
 
-  await import(`../welcome/welcome.js?v=${++bust}`);
+  await import(`../extension/welcome/welcome.js?v=${++bust}`);
   await new Promise((r) => setTimeout(r, 25));
   return { dom, $: (id) => dom.window.document.getElementById(id), opened };
 }
@@ -152,7 +152,7 @@ console.log('\n== the demo is driven by the real engine, not a mock ==');
       JSON.stringify(scripts));
   }
   check('the content modules load before welcome.js',
-    scripts.indexOf('../content/live.js') < scripts.findIndex((s) => s.endsWith('welcome.js')),
+    scripts.findIndex((s) => s.endsWith('/live.js')) < scripts.findIndex((s) => s.endsWith('welcome.js')),
     JSON.stringify(scripts));
   check('no mock or fixture script is loaded',
     !scripts.some((s) => /mock|fake|stub|demo-data/.test(s)), JSON.stringify(scripts));
@@ -165,10 +165,10 @@ console.log('\n== the demo is driven by the real engine, not a mock ==');
   const text = demo.value || demo.textContent || '';
   check('the demo box starts with text in it', text.trim().length > 20, JSON.stringify(text));
 
-  const rulesSrc = fs.readFileSync(new URL('../content/rules.js', import.meta.url), 'utf8');
+  const rulesSrc = fs.readFileSync(new URL('../extension/content/rules.js', import.meta.url), 'utf8');
   globalThis.window = { __rbRules: undefined };
   new Function('window', rulesSrc)(globalThis.window);
-  const checkerSrc = fs.readFileSync(new URL('../content/checker.js', import.meta.url), 'utf8');
+  const checkerSrc = fs.readFileSync(new URL('../extension/content/checker.js', import.meta.url), 'utf8');
   new Function('window', checkerSrc)(globalThis.window);
   const found = globalThis.window.__rbChecker.check(text, { dialect: 'us' });
   check('the real engine finds something to show in it', found.length >= 3,

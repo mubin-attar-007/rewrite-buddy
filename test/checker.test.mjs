@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import { JSDOM } from 'jsdom';
 
-const SRC = fs.readFileSync(new URL('../content/checker.js', import.meta.url), 'utf8');
+const SRC = fs.readFileSync(new URL('../extension/content/checker.js', import.meta.url), 'utf8');
 const dom = new JSDOM('<!DOCTYPE html><body>', { runScripts: 'outside-only' });
 dom.window.eval(SRC);
 const { check, applyIssue, shiftIssues } = dom.window.__rbChecker;

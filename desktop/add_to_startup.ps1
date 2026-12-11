@@ -22,7 +22,12 @@ $link  = $shell.CreateShortcut($linkPath)
 $link.TargetPath       = $pythonw
 $link.Arguments        = "`"$script`""
 $link.WorkingDirectory = $PSScriptRoot
-$link.IconLocation     = Join-Path (Split-Path $PSScriptRoot -Parent) 'icons\icon128.png'
+# A shortcut's icon must be an .ico, .exe or .dll -- Windows silently ignores
+# a .png and falls back to the generic pythonw icon.
+$ico = Join-Path $PSScriptRoot 'rewrite_buddy.ico'
+$exe = Join-Path $PSScriptRoot 'dist\RewriteBuddy.exe'
+if     (Test-Path $ico) { $link.IconLocation = $ico }
+elseif (Test-Path $exe) { $link.IconLocation = "$exe,0" }
 $link.Description      = 'Rewrite Buddy - system-wide AI rewriting'
 $link.Save()
 

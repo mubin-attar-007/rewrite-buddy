@@ -9,7 +9,7 @@ import fs from 'node:fs';
 
 const w = new JSDOM('<!DOCTYPE html>', { runScripts: 'outside-only' }).window;
 for (const f of ['rules', 'checker', 'metrics']) {
-  w.eval(fs.readFileSync(new URL(`../content/${f}.js`, import.meta.url), 'utf8'));
+  w.eval(fs.readFileSync(new URL(`../extension/content/${f}.js`, import.meta.url), 'utf8'));
 }
 const M = w.__rbMetrics;
 const C = w.__rbChecker;

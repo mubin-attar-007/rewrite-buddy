@@ -17,7 +17,7 @@ function check(name, cond, extra = '') {
 
 const win = {};
 for (const f of ['rules.js', 'phrases.js', 'checker.js', 'goals.js']) {
-  const src = fs.readFileSync(new URL(`../content/${f}`, import.meta.url), 'utf8');
+  const src = fs.readFileSync(new URL(`../extension/content/${f}`, import.meta.url), 'utf8');
   new Function('window', src)(win);
 }
 const G = win.__rbGoals;
@@ -270,7 +270,7 @@ console.log('\n== the prompt wording lives in prompts.js, not here ==');
 {
   /* Two copies of the same sentences would drift the first time one was
      reworded, so this file must not carry any. */
-  const src = fs.readFileSync(new URL('../content/goals.js', import.meta.url), 'utf8');
+  const src = fs.readFileSync(new URL('../extension/content/goals.js', import.meta.url), 'utf8');
   check('goals.js defines no prompt text', !/PROMPT_BITS/.test(src));
   check('goals.js exposes no promptContext', G.promptContext === undefined);
   check('resolve() returns no prompt string',

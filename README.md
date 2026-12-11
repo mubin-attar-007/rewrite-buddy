@@ -12,7 +12,7 @@ Two pieces, sharing one set of prompts and one set of providers:
 
 | | Where it works | Hotkey |
 |---|---|---|
-| **Chrome extension** (this folder) | any web page | `Ctrl+Shift+K` |
+| **Chrome extension** ([`extension/`](extension/)) | any web page | `Ctrl+Shift+K` |
 | **[Desktop app](desktop/)** (Windows) | every application — Word, Outlook, Slack, VS Code | `Ctrl+Alt+K` |
 
 Use the extension in a browser and the desktop app everywhere else. The hotkeys differ
@@ -32,7 +32,14 @@ extension's panel from ever opening.
 
 1. Open `chrome://extensions`
 2. Turn on **Developer mode** (top right)
-3. **Load unpacked** → select this folder
+3. **Load unpacked** → select the **`extension/`** folder, not the repository root
+
+   > Chrome refuses to load any extension whose tree contains a file or folder
+   > starting with `_`, and it checks every level. The repository root holds a
+   > `.venv/` full of Python's `__pycache__` folders, so pointing Chrome at the
+   > root fails with *"Filenames starting with `_` are reserved"*. `extension/`
+   > contains only what ships.
+
 4. The settings page opens on first install. Pick a provider:
 
 | Provider | Cost | Privacy | Setup |
@@ -319,28 +326,32 @@ you accept ───── execCommand('insertText'), so Ctrl+Z still undoes it
 ```
 
 ```
-background/
-  service-worker.js   frame election, context menu, hotkey, streaming port
-  providers.js        one adapter per provider — add one here and one <option> in options.html
-  prompts.js          actions, prompt construction, output cleanup
-  settings.js         defaults + storage.local
-content/              loaded in this order, each one usable on its own:
-  rules.js            style, clarity and dialect rules — no network, no state
-  phrases.js          phrase corrections: eggcorns, compounds, prepositions, ordinals
-  checker.js          spelling and grammar, plus the dictionary and ignore lists
-  metrics.js          Flesch scores, counts, durations, the writing score
-  tone.js             how the text is likely to read, from five measured dimensions
-  goals.js            what a goal profile does to the local engine
-  underline.js        the overlay: offset→Range mapping and the measuring mirror
-  badge.js            the corner counter and the document panel
-  live.js             the driver — debouncing, the suggestion card, keyboard access
-  content.js          selection capture, rewrite panel, text replacement
-options/              settings page with a connection test per provider
-popup/                toolbar popup: per-site switch, dialect, live count
-welcome/              first-run page, driven by the real content modules
+extension/            <- the folder you load into Chrome
+  manifest.json
+  background/
+    service-worker.js frame election, context menu, hotkey, streaming port
+    providers.js      one adapter per provider — add one here and one <option> in options.html
+    prompts.js        actions, prompt construction, output cleanup
+    settings.js       defaults + storage.local
+  content/            loaded in this order, each one usable on its own:
+    rules.js          style, clarity and dialect rules — no network, no state
+    phrases.js        phrase corrections: eggcorns, compounds, prepositions, ordinals
+    checker.js        spelling and grammar, plus the dictionary and ignore lists
+    metrics.js        Flesch scores, counts, durations, the writing score
+    tone.js           how the text is likely to read, from five measured dimensions
+    goals.js          what a goal profile does to the local engine
+    underline.js      the overlay: offset→Range mapping and the measuring mirror
+    badge.js          the corner counter and the document panel
+    live.js           the driver — debouncing, the suggestion card, keyboard access
+    content.js        selection capture, rewrite panel, text replacement
+  options/            settings page with a connection test per provider
+  popup/              toolbar popup: per-site switch, dialect, live count
+  welcome/            first-run page, driven by the real content modules
+  icons/              generated from brand/icon.jpg — do not hand-edit
+desktop/              the Windows app; build_exe.py packages it into one .exe
+brand/                source artwork, and make_icons.py which cuts the shipping sizes
 test/                 all of the above against jsdom, plus a real-Chrome geometry pass
 prepare_to_share.py   scans for anything secret before you hand the folder to someone
-desktop/build_exe.py  packages the desktop app into one .exe, and checks no key got in
 ```
 
 A few decisions worth knowing about:
@@ -378,14 +389,14 @@ These are structural, not promises — each one is a grep away:
 
 | Property | How to confirm |
 |---|---|
-| **The key never enters the page.** Content scripts never see it; only the service worker holds it and only it talks to the provider. | `grep -n "apiKey" content/*.js` → nothing |
-| **No HTML is ever built from text.** No `innerHTML`, `insertAdjacentHTML`, `document.write`, `eval` or `new Function` anywhere. Every node is built with `createElement` and `textContent`. | `grep -rn "innerHTML\|eval(\|new Function" content/ background/ options/ popup/ welcome/` → one comment |
+| **The key never enters the page.** Content scripts never see it; only the service worker holds it and only it talks to the provider. | `grep -n "apiKey" extension/content/*.js` → nothing |
+| **No HTML is ever built from text.** No `innerHTML`, `insertAdjacentHTML`, `document.write`, `eval` or `new Function` anywhere. Every node is built with `createElement` and `textContent`. | `grep -rn "innerHTML\|eval(\|new Function" extension/` → one comment |
 | **No page can reach the extension.** No `externally_connectable`, so a website cannot message it. | absent from `manifest.json` |
 | **No file is exposed to pages.** No `web_accessible_resources`, so no page can load extension code or read its assets. | absent from `manifest.json` |
 | **A declared CSP** on extension pages: `script-src 'self'`, `object-src 'self'`, `base-uri 'none'`, `form-action 'none'`, `frame-ancestors 'none'`. | `manifest.json` |
 | **`storage.local`, never `storage.sync`** — a synced key would be uploaded to Google and pushed to every machine on the profile. | `grep -rn "storage.sync" .` → only the comment saying why not |
 | **Four permissions**, and host permissions scoped to the three API endpoints rather than `<all_urls>`. The per-site toggle uses `activeTab`, granted only when you open the popup, so no standing `tabs` permission is needed. | `manifest.json` |
-| **The rule engine makes no network calls.** Underlines, dictionary, score and metrics are pure functions over a string. | `grep -n "fetch\|XMLHttpRequest" content/rules.js content/checker.js content/metrics.js` → nothing |
+| **The rule engine makes no network calls.** Underlines, dictionary, score and metrics are pure functions over a string. | `grep -n "fetch\|XMLHttpRequest" extension/content/{rules,checker,metrics}.js` → nothing |
 | **Keys are redacted in desktop logs**, and `mask()` never prints a whole key. | `desktop/reliability.py`, `desktop/envfile.py` |
 
 ### Prompt injection
@@ -415,8 +426,8 @@ npm test          # unit tests, then the real-browser pass
 npm run test:unit # jsdom only
 ```
 
-**1,386 checks in total** — 1,103 for the extension in jsdom, 90 in real headless Chrome,
-150 for the desktop app, 43 for the share-safety scanner. None need a network or an
+**1,407 checks in total** — 1,119 for the extension in jsdom, 90 in real headless Chrome,
+155 for the desktop app, 43 for the share-safety scanner. None need a network or an
 API key, and none talk to a model.
 
 | Suite | Checks | What it covers |
@@ -435,6 +446,7 @@ API key, and none talk to a model.
 | [test/options.test.mjs](test/options.test.mjs) | 36 | The real settings page: every field round-trips, and a save never destroys what it does not own. |
 | [test/dom.test.mjs](test/dom.test.mjs) | 21 | The content script against jsdom: capture, streaming, replacement. |
 | [test/providers.test.mjs](test/providers.test.mjs) | 17 | Gemini SSE parsing, JSON split across chunks, error mapping, safety blocks. |
+| [test/manifest.test.mjs](test/manifest.test.mjs) | 16 | What Chrome checks before it runs a line: every path the manifest names exists, no name in the tree is reserved, and each icon really is the size its filename claims. |
 | [test/geometry.html](test/geometry.html) | **90, in real Chrome** | Underline and badge **pixel positions**. |
 
 ### Why there is a real-browser suite
@@ -461,8 +473,10 @@ jsdom also has no `document.execCommand`, so the suite exercises the **manual** 
 fallbacks. Chrome takes the `execCommand` path first because it preserves the native undo
 stack. Both matter; only the fallback is covered automatically.
 
-Desktop app (`cd desktop && python run_tests.py`, 150 checks across five suites): prompt parity with the extension
-proved byte-for-byte against `background/prompts.js`, all three providers against
+Desktop app (`cd desktop && python run_tests.py`, 155 checks across five suites; three of
+them skip unless the test window can take focus, which Windows refuses to a
+background process): prompt parity with the extension
+proved byte-for-byte against `extension/background/prompts.js`, all three providers against
 stubbed HTTP, the real tkinter panel driven end to end, a genuine synthetic
 `Ctrl+C`/`Ctrl+V` round trip against a live window, and a real Windows hotkey
 registration proved by a second listener being refused.

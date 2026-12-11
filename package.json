@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "test": "npm run test:unit && npm run test:browser",
-    "test:unit": "node test/providers.test.mjs && node test/rules.test.mjs && node test/checker.test.mjs && node test/metrics.test.mjs && node test/phrases.test.mjs && node test/tone.test.mjs && node test/goals.test.mjs && node test/underline.test.mjs && node test/badge.test.mjs && node test/live.test.mjs && node test/options.test.mjs && node test/popup.test.mjs && node test/welcome.test.mjs && node test/dom.test.mjs",
+    "test:unit": "node test/manifest.test.mjs && node test/providers.test.mjs && node test/rules.test.mjs && node test/checker.test.mjs && node test/metrics.test.mjs && node test/phrases.test.mjs && node test/tone.test.mjs && node test/goals.test.mjs && node test/underline.test.mjs && node test/badge.test.mjs && node test/live.test.mjs && node test/options.test.mjs && node test/popup.test.mjs && node test/welcome.test.mjs && node test/dom.test.mjs",
     "test:browser": "node test/geometry.mjs"
   },
   "devDependencies": {

@@ -3,8 +3,8 @@
  *
  *   npm test
  */
-import { PROVIDERS } from '../background/providers.js';
-import { cleanOutput } from '../background/prompts.js';
+import { PROVIDERS } from '../extension/background/providers.js';
+import { cleanOutput } from '../extension/background/prompts.js';
 
 let pass = 0, fail = 0;
 const check = (name, cond, extra = '') => {

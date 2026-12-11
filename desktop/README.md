@@ -137,7 +137,7 @@ Three details that are easy to get wrong, and are handled here:
 ```
 rewrite_buddy.py   tray, hotkey, orchestration, the copy/paste dance
 winapi.py          ctypes Win32: hotkeys, clipboard, SendInput, focus, monitors
-core.py            config + prompts (mirrors ../background/prompts.js)
+core.py            config + prompts (mirrors ../extension/background/prompts.js)
 providers.py       Gemini, OpenRouter, Ollama — streaming
 ui.py              tkinter panel and settings window
 test_*.py          see Tests

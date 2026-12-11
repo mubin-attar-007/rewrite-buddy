@@ -4,7 +4,7 @@ Each provider exposes:
     validate(cfg) -> str | None          human-readable problem, or None
     stream(cfg, system, user, stop) -> generator of text chunks
 
-Mirrors ../background/providers.js. Uses urllib so the app has no HTTP
+Mirrors ../extension/background/providers.js. Uses urllib so the app has no HTTP
 dependency; urlopen's response object streams, which is all SSE needs.
 """
 

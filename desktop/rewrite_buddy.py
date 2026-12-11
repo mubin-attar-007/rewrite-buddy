@@ -36,6 +36,25 @@ FOCUS_SETTLE = 0.12         # pause after restoring focus, before pasting
 CLIPBOARD_RESTORE_DELAY = 0.45  # must outlast the target app's paste
 
 
+def icon_candidates() -> list[Path]:
+    """Where icon128.png might be, best guess first.
+
+    Frozen, build_exe.py bundles it and PyInstaller unpacks it to
+    sys._MEIPASS/icons -- NOT beside the exe, and NOT where __file__ points
+    once you walk up a level. From source it lives with the extension, which
+    ships the same artwork. Both are tried because a wrong guess here costs
+    the user the tray icon, and the tray icon is the only way to quit.
+    """
+    here = Path(__file__).resolve().parent
+    bundled = getattr(sys, "_MEIPASS", None)
+    paths = []
+    if bundled:
+        paths.append(Path(bundled) / "icons" / "icon128.png")
+    paths.append(here.parent / "extension" / "icons" / "icon128.png")
+    paths.append(here / "icons" / "icon128.png")
+    return paths
+
+
 def already_running() -> bool:
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.CreateMutexW.restype = ctypes.c_void_p
@@ -435,16 +454,19 @@ class App:
 
     def _tray_image(self):
         from PIL import Image, ImageDraw
-        icon_path = Path(__file__).resolve().parent.parent / "icons" / "icon128.png"
-        try:
-            return Image.open(icon_path).convert("RGBA")
-        except Exception:
-            img = Image.new("RGBA", (64, 64), (26, 26, 28, 255))
-            d = ImageDraw.Draw(img)
-            for i, w in enumerate((36, 26, 18)):
-                d.rounded_rectangle([14, 16 + i * 12, 14 + w, 22 + i * 12], 3,
-                                    fill=(122, 167, 240, 255) if i == 2 else (255, 255, 255, 255))
-            return img
+        for icon_path in icon_candidates():
+            try:
+                return Image.open(icon_path).convert("RGBA")
+            except Exception:
+                continue
+        # Last resort: draw something rather than show no tray icon at all,
+        # because an invisible tray icon leaves no way to quit the app.
+        img = Image.new("RGBA", (64, 64), (26, 26, 28, 255))
+        d = ImageDraw.Draw(img)
+        for i, w in enumerate((36, 26, 18)):
+            d.rounded_rectangle([14, 16 + i * 12, 14 + w, 22 + i * 12], 3,
+                                fill=(122, 167, 240, 255) if i == 2 else (255, 255, 255, 255))
+        return img
 
     def start_tray(self, hotkey_label):
         import pystray

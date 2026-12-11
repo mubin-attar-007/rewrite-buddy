@@ -10,7 +10,7 @@
 import { JSDOM } from 'jsdom';
 import fs from 'node:fs';
 
-const UNDERLINE = fs.readFileSync(new URL('../content/underline.js', import.meta.url), 'utf8');
+const UNDERLINE = fs.readFileSync(new URL('../extension/content/underline.js', import.meta.url), 'utf8');
 
 let pass = 0, fail = 0;
 function check(name, cond, extra = '') {

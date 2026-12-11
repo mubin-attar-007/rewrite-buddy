@@ -17,7 +17,7 @@ function check(name, cond, extra = '') {
 
 const win = {};
 for (const f of ['rules.js', 'metrics.js', 'tone.js']) {
-  const src = fs.readFileSync(new URL(`../content/${f}`, import.meta.url), 'utf8');
+  const src = fs.readFileSync(new URL(`../extension/content/${f}`, import.meta.url), 'utf8');
   new Function('window', src)(win);
 }
 const T = win.__rbTone;
@@ -298,7 +298,7 @@ console.log('\n== dimensions stay in range ==');
 
 console.log('\n== it never reaches the network ==');
 {
-  const src = fs.readFileSync(new URL('../content/tone.js', import.meta.url), 'utf8');
+  const src = fs.readFileSync(new URL('../extension/content/tone.js', import.meta.url), 'utf8');
   check('no fetch', !/\bfetch\s*\(/.test(src));
   check('no XMLHttpRequest', !/XMLHttpRequest/.test(src));
   check('no sendMessage', !/sendMessage/.test(src));

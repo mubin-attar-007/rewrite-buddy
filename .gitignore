@@ -18,7 +18,7 @@ venv/
 # Build output and generated artefacts.
 desktop/dist/
 desktop/build/
-# Generated from icons/*.png by build_exe.py -- a trailing comment on a pattern
+# Generated from extension/icons/*.png by build_exe.py -- a trailing comment on a pattern
 # line does NOT work in .gitignore, it becomes part of the pattern.
 desktop/rewrite_buddy.ico
 desktop/rewrite-buddy-doctor.txt

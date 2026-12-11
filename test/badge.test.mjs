@@ -9,7 +9,7 @@ import fs from 'node:fs';
 
 const SRC = {};
 for (const f of ['rules', 'checker', 'metrics', 'badge']) {
-  SRC[f] = fs.readFileSync(new URL(`../content/${f}.js`, import.meta.url), 'utf8');
+  SRC[f] = fs.readFileSync(new URL(`../extension/content/${f}.js`, import.meta.url), 'utf8');
 }
 
 let pass = 0, fail = 0;

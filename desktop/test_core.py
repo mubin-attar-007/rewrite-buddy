@@ -15,7 +15,7 @@ from pathlib import Path
 import core
 
 HERE = Path(__file__).resolve().parent
-PROMPTS_JS = HERE.parent / "background" / "prompts.js"
+PROMPTS_JS = HERE.parent / "extension" / "background" / "prompts.js"
 
 passed = failed = 0
 
@@ -69,7 +69,7 @@ console.log(JSON.stringify({
     return json.loads(res.stdout)
 
 
-print("\n1. prompt parity with background/prompts.js")
+print("\n1. prompt parity with extension/background/prompts.js")
 try:
     js = js_prompts()
 
@@ -187,6 +187,46 @@ check("unfrozen: app_dir is this module's folder",
       envfile.app_dir() == Path(envfile.__file__).resolve().parent)
 check("search_paths never repeats a path",
       len(envfile.search_paths()) == len(set(envfile.search_paths())))
+
+print("\n7. a frozen build finds its tray icon")
+# Same failure mode, different file. build_exe.py bundles icon128.png, so the
+# archive check passes -- but PyInstaller unpacks it to sys._MEIPASS/icons,
+# NOT beside the exe and NOT where a __file__-relative walk would look. Get it
+# wrong and the exe silently falls back to the hand-drawn placeholder, which
+# nothing would have caught: the app still runs and still has a tray icon.
+import rewrite_buddy
+
+_real_meipass = getattr(sys, "_MEIPASS", None)
+_real_frozen = getattr(sys, "frozen", None)
+try:
+    pretend = Path(tempfile.gettempdir()) / "pretend_meipass"
+    sys.frozen = True
+    sys._MEIPASS = str(pretend)
+    frozen_paths = rewrite_buddy.icon_candidates()
+    check("frozen: the bundled copy is tried first",
+          frozen_paths[0] == pretend / "icons" / "icon128.png", str(frozen_paths[0]))
+    check("frozen: that is exactly where --add-data puts it",
+          frozen_paths[0].parent.name == "icons", str(frozen_paths[0]))
+finally:
+    if _real_meipass is None:
+        if hasattr(sys, "_MEIPASS"):
+            del sys._MEIPASS
+    else:
+        sys._MEIPASS = _real_meipass
+    if _real_frozen is None:
+        if hasattr(sys, "frozen"):
+            del sys.frozen
+    else:
+        sys.frozen = _real_frozen
+
+source_paths = rewrite_buddy.icon_candidates()
+check("unfrozen: no bundled path is offered",
+      not any("pretend_meipass" in str(q) for q in source_paths), str(source_paths))
+real = [q for q in source_paths if q.is_file()]
+check("unfrozen: one of the candidates actually exists on disk",
+      len(real) >= 1, str(source_paths))
+check("unfrozen: it is the extension's icon",
+      real and real[0].parent.parent.name == "extension", str(real[:1]))
 
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

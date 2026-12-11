@@ -9,10 +9,10 @@
 import { JSDOM } from 'jsdom';
 import fs from 'node:fs';
 
-const RULES = fs.readFileSync(new URL('../content/rules.js', import.meta.url), 'utf8');
-const CHECKER = fs.readFileSync(new URL('../content/checker.js', import.meta.url), 'utf8');
-const UNDERLINE = fs.readFileSync(new URL('../content/underline.js', import.meta.url), 'utf8');
-const LIVE = fs.readFileSync(new URL('../content/live.js', import.meta.url), 'utf8');
+const RULES = fs.readFileSync(new URL('../extension/content/rules.js', import.meta.url), 'utf8');
+const CHECKER = fs.readFileSync(new URL('../extension/content/checker.js', import.meta.url), 'utf8');
+const UNDERLINE = fs.readFileSync(new URL('../extension/content/underline.js', import.meta.url), 'utf8');
+const LIVE = fs.readFileSync(new URL('../extension/content/live.js', import.meta.url), 'utf8');
 
 const tick = (n = 10) => new Promise((r) => setTimeout(r, n));
 

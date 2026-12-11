@@ -1,6 +1,6 @@
 """Config, prompts and model providers for the desktop app.
 
-The prompt text here is a deliberate mirror of ../background/prompts.js so the
+The prompt text here is a deliberate mirror of ../extension/background/prompts.js so the
 browser extension and the desktop app behave identically. test_core.py fails if
 the two drift apart.
 """

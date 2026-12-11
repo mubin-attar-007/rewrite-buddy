@@ -8,7 +8,7 @@
 import { JSDOM } from 'jsdom';
 import fs from 'node:fs';
 
-const HTML = fs.readFileSync(new URL('../popup/popup.html', import.meta.url), 'utf8');
+const HTML = fs.readFileSync(new URL('../extension/popup/popup.html', import.meta.url), 'utf8');
 
 let pass = 0, fail = 0;
 function check(name, cond, extra = '') {
@@ -52,7 +52,7 @@ async function open({ url = 'https://example.com/page', settings = {},
     runtime: { openOptionsPage: () => opened.push('options') },
   };
 
-  await import(`../popup/popup.js?v=${++bust}`);
+  await import(`../extension/popup/popup.js?v=${++bust}`);
   await new Promise((r) => setTimeout(r, 25));
   const $ = (id) => dom.window.document.getElementById(id);
   return { dom, $, store, opened, isClosed: () => closed };
@@ -259,7 +259,7 @@ console.log('\n== hotkey and navigation ==');
 
 console.log('\n== what the popup does NOT do ==');
 {
-  const src = fs.readFileSync(new URL('../popup/popup.js', import.meta.url), 'utf8');
+  const src = fs.readFileSync(new URL('../extension/popup/popup.js', import.meta.url), 'utf8');
   check('it never reads or displays the API key',
     !/apiKey/.test(src), 'apiKey appears in popup.js');
   check('it builds no HTML from strings',

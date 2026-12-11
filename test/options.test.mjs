@@ -7,9 +7,9 @@
  */
 import { JSDOM } from 'jsdom';
 import fs from 'node:fs';
-import { DEFAULTS } from '../background/settings.js';
+import { DEFAULTS } from '../extension/background/settings.js';
 
-const HTML = fs.readFileSync(new URL('../options/options.html', import.meta.url), 'utf8');
+const HTML = fs.readFileSync(new URL('../extension/options/options.html', import.meta.url), 'utf8');
 
 let pass = 0, fail = 0;
 function check(name, cond, extra = '') {
@@ -38,7 +38,7 @@ globalThis.chrome = {
 };
 
 // options.js reads the DOM and settings at import time.
-await import('../options/options.js');
+await import('../extension/options/options.js');
 await new Promise((r) => setTimeout(r, 20));
 
 const $ = (id) => document.getElementById(id);
@@ -64,7 +64,7 @@ console.log('\n== rule ids match the engine ==');
   // A typo in either list silently disables nothing, or disables the wrong
   // thing, with no error anywhere.
   const idsFrom = (file) => {
-    const src = fs.readFileSync(new URL(`../content/${file}`, import.meta.url), 'utf8');
+    const src = fs.readFileSync(new URL(`../extension/content/${file}`, import.meta.url), 'utf8');
     // Matches both `RULE_IDS: [...]` (inside the exports object in rules.js)
     // and `RULE_IDS = [...]` (a plain const in phrases.js).
     const m = src.match(/\bRULE_IDS\s*[:=]\s*(\[[\s\S]*?\])/);
@@ -170,7 +170,7 @@ console.log('\n== the saved shape is what the checker expects ==');
 {
   const w = new JSDOM('<!DOCTYPE html>', { runScripts: 'outside-only' }).window;
   for (const f of ['rules', 'checker']) {
-    w.eval(fs.readFileSync(new URL(`../content/${f}.js`, import.meta.url), 'utf8'));
+    w.eval(fs.readFileSync(new URL(`../extension/content/${f}.js`, import.meta.url), 'utf8'));
   }
   $('dialect').value = 'gb';
   for (const b of ruleBoxes()) b.checked = b.dataset.rule !== 'filler';

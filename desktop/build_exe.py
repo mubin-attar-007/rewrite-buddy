@@ -61,7 +61,7 @@ def make_icon() -> Path | None:
         print("  ! Pillow is not installed, building without an icon")
         return None
 
-    sources = [ROOT / "icons" / f"icon{n}.png" for n in (128, 48, 32, 16)]
+    sources = [ROOT / "extension" / "icons" / f"icon{n}.png" for n in (128, 48, 32, 16)]
     found = [p for p in sources if p.exists()]
     if not found:
         print("  ! no PNG icons found, building without one")
@@ -95,7 +95,7 @@ def build() -> int:
         "--windowed",      # tray app: no console window, ever
         "--name", "RewriteBuddy",
         # The tray image, and the ONLY data file. No .env, no config, no key.
-        "--add-data", f"{ROOT / 'icons' / 'icon128.png'};icons",
+        "--add-data", f"{ROOT / 'extension' / 'icons' / 'icon128.png'};icons",
     ]
     if icon:
         cmd += ["--icon", str(icon)]
