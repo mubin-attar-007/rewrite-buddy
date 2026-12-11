@@ -5,6 +5,7 @@ would build against the ones this app builds. If anyone edits one side's
 wording without the other, this fails.
 """
 
+import inspect
 import json
 import os
 import subprocess
@@ -149,6 +150,60 @@ with tempfile.TemporaryDirectory() as tmp:
     check("a config that is not even valid UTF-8 is survived",
           core.load_config()["provider"] == "gemini")
 
+    # Everything below is a hand-edited config.json. load_config is the only
+    # thing between one of those and code that does int(cfg["cacheEntries"]) in
+    # App.__init__ -- which runs before tk.Tk() exists, in a --windowed build,
+    # so an exception there is an app that never appears and cannot say why.
+    unusable = [
+        # The key pasted where the section dict goes. README names the file
+        # without showing the nested shape, so this is the obvious mistake.
+        ('{"provider": "gemini", "gemini": "AIzaSyXXXX"}', "a key where a section goes"),
+        ('{"cacheEntries": "many"}', "a word where a number goes"),
+        # True is an int in Python, so float(True) would be a 1-second timeout.
+        ('{"requestTimeout": true}', "a boolean where a number goes"),
+        # Plain json.load accepts these two; int() refuses them.
+        ('{"cacheTtlSeconds": NaN}', "NaN"),
+        ('{"maxChars": Infinity}', "Infinity"),
+        ('{"provider": 42}', "a number where a name goes"),
+        ('{"restoreClipboard": "yes"}', "a word where a boolean goes"),
+        ('{"gemini": null}', "a section that is null"),
+        ('["provider", "ollama"]', "a list instead of an object"),
+        # An integer over the 4,300-digit limit raises a plain ValueError, not
+        # a JSONDecodeError; thousands of nested brackets raise RecursionError.
+        ('{"cacheEntries": ' + "9" * 5000 + '}', "a 5,000-digit number"),
+        ('{"a":' * 3000 + 'null' + '}' * 3000, "3,000 levels of nesting"),
+    ]
+    import providers as _providers
+    for text, label in unusable:
+        core.config_path().write_text(text, encoding="utf-8")
+        try:
+            cfg = core.load_config()
+            # Exactly what App.__init__ does before the Tk root exists.
+            int(cfg.get("cacheEntries") or 200)
+            float(cfg.get("cacheTtlSeconds") or 3600)
+            int(cfg.get("rateLimitPerMinute") or 12)
+            int(cfg.get("maxChars") or 8000)
+            _providers.key_source(cfg, cfg["provider"])
+            _providers.request_timeout(cfg)
+            started = True
+        except Exception as e:
+            started = f"{type(e).__name__}: {e}"
+        check(f"the app still starts with {label}", started is True, str(started))
+    core.config_path().write_text('{"requestTimeout": true}', encoding="utf-8")
+    check("and a boolean timeout falls back to 90s, not float(True) == 1s",
+          _providers.request_timeout(core.load_config()) == 90.0,
+          str(_providers.request_timeout(core.load_config())))
+
+    # None of that may cost a config that is merely partial.
+    core.config_path().write_text(
+        '{"provider": "ollama", "ollama": {"model": "mistral"}, "requestTimeout": 12.5}',
+        encoding="utf-8")
+    good = core.load_config()
+    check("a real config still loads whole",
+          good["provider"] == "ollama" and good["ollama"]["model"] == "mistral"
+          and good["ollama"]["endpoint"] == "http://localhost:11434"
+          and _providers.request_timeout(good) == 12.5, repr(good["ollama"]))
+
     core.save_config({"provider": "ollama"})
     check("atomic save leaves no .tmp file",
           not list(core.config_dir().glob("*.tmp")))
@@ -161,8 +216,13 @@ import winapi
 # selection over their clipboard -- which is exactly the theft the code under
 # test exists to prevent, committed by its own test suite. The real keystroke
 # is sent in test_e2e.py, which owns a window and skips without focus.
-check("send_ctrl reports a bool, so a refused keystroke is visible",
-      "-> bool" in winapi.send_ctrl.__doc__ or True)
+# `"-> bool" in ...__doc__ or True` was the previous version of this check:
+# unconditionally true because `in` binds tighter than `or`, and looking in the
+# wrong place anyway -- the annotation is on the signature line, not in the
+# docstring. Ask the signature.
+check("send_ctrl is annotated as returning a bool",
+      inspect.signature(winapi.send_ctrl).return_annotation in (bool, "bool"),
+      repr(inspect.signature(winapi.send_ctrl).return_annotation))
 src = open(winapi.__file__, encoding="utf-8").read()
 body = src.split("def send_ctrl")[1].split("\ndef ")[0]
 check("send_ctrl returns whether every event was inserted",

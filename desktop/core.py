@@ -8,6 +8,7 @@ the two drift apart.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import urllib.error
@@ -50,11 +51,47 @@ DEFAULTS = {
 def _merge(base: dict, patch: dict) -> dict:
     out = dict(base)
     for k, v in (patch or {}).items():
-        if isinstance(v, dict) and isinstance(base.get(k), dict):
-            out[k] = _merge(base[k], v)
+        if isinstance(base.get(k), dict):
+            # A section ("gemini", "openrouter", "ollama") can only ever be a
+            # section. Someone hand-editing config.json who writes their key as
+            # `"gemini": "AIza..."` instead of `"gemini": {"apiKey": "AIza..."}`
+            # used to get that string copied straight into the slot, and the
+            # app then died in providers.key_source -- before Tk exists, in a
+            # --windowed build, so it just never appeared.
+            out[k] = _merge(base[k], v) if isinstance(v, dict) else dict(base[k])
         elif v is not None:
             out[k] = v
     return out
+
+
+def _coerced(cfg: dict) -> dict:
+    """Force every setting back to the shape the rest of the app assumes.
+
+    load_config is the only thing standing between a hand-edited config.json
+    and code that does `int(cfg["cacheEntries"])` in App.__init__, where an
+    exception means the app silently does not start. A setting whose value
+    cannot be used is not worth crashing over -- the default is.
+
+    Booleans are checked before numbers on purpose: `isinstance(True, int)` is
+    True in Python, so `"requestTimeout": true` would otherwise sail through
+    and give float(True) == 1.0, a one-second timeout for every request.
+    """
+    for key, default in DEFAULTS.items():
+        value = cfg.get(key)
+        if isinstance(default, bool):
+            if not isinstance(value, bool):
+                cfg[key] = default
+        elif isinstance(default, int):
+            usable = (isinstance(value, (int, float))
+                      and not isinstance(value, bool)
+                      and math.isfinite(value))
+            if not usable:
+                # Strings, None, lists -- and NaN/Infinity, which plain
+                # json.load accepts and int() refuses.
+                cfg[key] = default
+        elif isinstance(default, str) and not isinstance(value, str):
+            cfg[key] = default
+    return cfg
 
 
 def load_config() -> dict:
@@ -70,18 +107,24 @@ def load_config() -> dict:
       - not valid UTF-8 (half-written)        UnicodeDecodeError
       - not valid JSON                        json.JSONDecodeError
       - valid JSON but not an object          the isinstance check below
+      - a 5,000-digit number                  ValueError (not JSONDecodeError)
+      - nested thousands deep                 RecursionError
+      - right shape, unusable values          _coerced
     """
     try:
         with open(config_path(), encoding="utf-8") as fh:
             saved = json.load(fh)
     except FileNotFoundError:
         return dict(DEFAULTS)
-    except (json.JSONDecodeError, UnicodeDecodeError, OSError):
+    except (ValueError, UnicodeDecodeError, OSError, RecursionError):
+        # ValueError covers json.JSONDecodeError and the plain ValueError that
+        # an integer over the 4,300-digit limit raises; RecursionError is what
+        # several thousand nested brackets give.
         return dict(DEFAULTS)
     if not isinstance(saved, dict):
         # `["provider", "ollama"]` or `42` is valid JSON that _merge cannot walk.
         return dict(DEFAULTS)
-    return _merge(DEFAULTS, saved)
+    return _coerced(_merge(DEFAULTS, saved))
 
 
 def save_config(cfg: dict) -> Path:
