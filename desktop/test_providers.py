@@ -48,7 +48,7 @@ def stub(lines=None, error=None):
     calls = []
 
     def fake_post(url, headers, payload, timeout=90.0):
-        calls.append({"url": url, "headers": headers, "payload": payload})
+        calls.append({"url": url, "headers": headers, "payload": payload, "timeout": timeout})
         if error:
             raise error
         return FakeResponse(lines or [])
@@ -237,6 +237,35 @@ check("openrouter missing key", providers.openrouter_validate({"openrouter": {}}
 check("ollama defaults pass", providers.ollama_validate(CFG) is None)
 check("provider lookup", providers.get_provider("gemini")["label"] == "Google Gemini")
 check("unknown provider is None", providers.get_provider("nope") is None)
+
+
+print("\n9. the request timeout the user set is the one used")
+# Every other reliability setting is honoured; this one used to be read from
+# nowhere, so raising it on a slow link did nothing at all.
+check("90 seconds by default", providers.request_timeout({}) == 90.0)
+check("the user's value is used", providers.request_timeout({"requestTimeout": 180}) == 180.0)
+check("a string from a hand-edited config still works",
+      providers.request_timeout({"requestTimeout": "45"}) == 45.0)
+check("nonsense falls back instead of raising",
+      providers.request_timeout({"requestTimeout": "soon"}) == 90.0)
+check("zero cannot make every request fail instantly",
+      providers.request_timeout({"requestTimeout": 0}) == 90.0)
+check("a negative is floored", providers.request_timeout({"requestTimeout": -5}) == 5.0)
+check("an absurd value cannot hang the app for a day",
+      providers.request_timeout({"requestTimeout": 99999}) == 600.0)
+
+for name, fn, lines in [
+    ("gemini", providers.gemini_stream,
+     ['data: {"candidates":[{"content":{"parts":[{"text":"x"}]}}]}\n']),
+    ("openrouter", providers.openrouter_stream,
+     ['data: {"choices":[{"delta":{"content":"x"}}]}\n']),
+    ("ollama", providers.ollama_stream, ['{"message":{"content":"x"},"done":true}\n']),
+]:
+    calls = stub(lines)
+    cfg = dict(CFG, requestTimeout=175)
+    list(fn(cfg, "S", "U"))
+    check(f"{name} passes it to the request", calls[0]["timeout"] == 175.0,
+          repr(calls[0]["timeout"]))
 
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

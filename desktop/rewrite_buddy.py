@@ -31,6 +31,10 @@ import winapi
 APP_TITLE = "Rewrite Buddy"
 MUTEX_NAME = "Global\\RewriteBuddy_SingleInstance_v1"
 
+# "no argument given" has to be distinguishable from "restore None", which is
+# what an empty clipboard reads as.
+_UNSET = object()
+
 COPY_TIMEOUT = 1.0          # how long to wait for Ctrl+C to land
 FOCUS_SETTLE = 0.12         # pause after restoring focus, before pasting
 CLIPBOARD_RESTORE_DELAY = 0.45  # must outlast the target app's paste
@@ -138,6 +142,7 @@ class App:
     def _hotkey_work(self):
         if not self._busy.acquire(blocking=False):
             return
+        saved = None
         try:
             hwnd = winapi.get_foreground_window()
             saved = winapi.get_clipboard_text()
@@ -146,7 +151,11 @@ class App:
             # The user is still holding the hotkey's modifiers; a synthetic
             # Ctrl+C on top of them would read as Ctrl+Alt+C in the target app.
             winapi.release_modifiers()
-            winapi.send_ctrl("c")
+            if not winapi.send_ctrl("c"):
+                self.root.after(0, lambda: self._notify(
+                    "Windows would not let Rewrite Buddy send Ctrl+C to that window. "
+                    "If that app is running as administrator, this one has to be too."))
+                return
 
             deadline = time.time() + COPY_TIMEOUT
             copied = False
@@ -164,12 +173,16 @@ class App:
             time.sleep(0.04)  # let the source app finish publishing formats
             text = winapi.get_clipboard_text()
             if not text or not text.strip():
+                # Something was copied -- an image, say -- so the clipboard did
+                # change and the user's own content needs putting back.
+                self._restore_clipboard(saved)
                 self.root.after(0, lambda: self._notify(
                     "That selection has no text in it."))
                 return
 
             cap = int(self.cfg.get("maxChars") or 8000)
             if len(text) > cap:
+                self._restore_clipboard(saved)
                 msg = f"That selection is {len(text):,} characters. Select at most {cap:,}."
                 self.root.after(0, lambda: self._notify(msg))
                 return
@@ -180,9 +193,29 @@ class App:
             self.root.after(0, self._open_panel)
         except Exception:
             traceback.print_exc()
+            self._restore_clipboard(saved)
             self.root.after(0, lambda: self._notify("Something went wrong capturing the selection."))
         finally:
             self._busy.release()
+
+    def _restore_clipboard(self, saved=_UNSET):
+        """Put back whatever the user had copied before we took the clipboard.
+
+        Reading a selection out of another Windows application means pressing
+        Ctrl+C for the user, which overwrites their clipboard. Every path that
+        does not deliberately leave something there has to undo that, or
+        pressing the hotkey and then changing your mind quietly costs them what
+        they had copied -- with no hint that this app was what took it.
+        """
+        if saved is _UNSET:
+            saved = self.saved_clipboard
+            self.saved_clipboard = None
+        if saved is None or not self.cfg.get("restoreClipboard"):
+            return
+        try:
+            winapi.set_clipboard_text(saved)
+        except Exception:
+            pass
 
     def _notify(self, message):
         if self.tray:
@@ -209,7 +242,7 @@ class App:
                 "accept": self.accept,
                 "copy": self.copy_only,
                 "retry": self.retry_action,
-                "close": self._close_panel,
+                "close": self._dismiss_panel,
                 "auto_replace": bool(self.cfg.get("autoReplace")),
             },
         )
@@ -225,6 +258,16 @@ class App:
         if self.panel:
             self.panel.destroy()
             self.panel = None
+
+    def _dismiss_panel(self):
+        """Esc or the close button: the user wants nothing from this rewrite.
+
+        Separate from _close_panel because that one also runs when a panel is
+        replaced by the next one, and when a replace is on its way -- neither
+        of which should hand the clipboard back.
+        """
+        self._close_panel()
+        self._restore_clipboard()
 
     # ------------------------------ streaming --------------------------------
 
@@ -340,6 +383,8 @@ class App:
     def accept(self, text):
         hwnd = self.target_hwnd
         saved = self.saved_clipboard
+        # _paste restores it once the rewrite has landed; nothing else should.
+        self.saved_clipboard = None
         self._close_panel()
         threading.Thread(target=self._paste, args=(hwnd, text, saved),
                          name="paste", daemon=True).start()
@@ -355,6 +400,7 @@ class App:
         """
         try:
             if not winapi.set_clipboard_text(text):
+                self._restore_clipboard(saved)
                 self.root.after(0, lambda: self._notify("Could not write to the clipboard."))
                 return
 
@@ -495,6 +541,7 @@ class App:
     # --------------------------------- lifecycle -------------------------------
 
     def quit(self):
+        self._restore_clipboard()
         try:
             if self.tray:
                 self.tray.stop()

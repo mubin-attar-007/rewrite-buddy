@@ -63,8 +63,10 @@ def load_config() -> dict:
             return _merge(DEFAULTS, json.load(fh))
     except FileNotFoundError:
         return dict(DEFAULTS)
-    except (json.JSONDecodeError, OSError):
-        # A corrupt config should not stop the app from starting.
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError):
+        # A corrupt config should not stop the app from starting. UnicodeDecodeError
+        # belongs here too: a file half-written by something else is not valid
+        # UTF-8, and that is not a JSONDecodeError.
         return dict(DEFAULTS)
 
 

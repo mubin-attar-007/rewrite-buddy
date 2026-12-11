@@ -97,5 +97,85 @@ check("max chars cap present", int(core.DEFAULTS["maxChars"]) > 0)
 check("clipboard restore on by default", core.DEFAULTS["restoreClipboard"] is True)
 check("auto-replace off by default", core.DEFAULTS["autoReplace"] is False)
 
+
+print("\n4. the clipboard is handed back on every path that took it")
+# Reading a selection means pressing Ctrl+C for the user, which overwrites
+# their clipboard. Forgetting to undo that on a path they can reach -- closing
+# the panel, a selection too long, a selection with no text -- silently costs
+# them whatever they had copied. Driving the real App would register a hotkey
+# and a tray icon, so these call the unbound methods against a stand-in, the
+# same way section 7 of test_ui.py drives the Pause switch.
+import rewrite_buddy
+
+
+class ClipboardApp(rewrite_buddy.App):
+    """The real methods, none of the App's own start-up.
+
+    Subclassed rather than duck-typed so these are genuinely the shipped
+    methods; __init__ is deliberately not called, because the real one opens a
+    Tk root, a log file and a rate limiter.
+    """
+
+    def __init__(self, restore=True, maxChars=20):
+        self.cfg = {"restoreClipboard": restore, "maxChars": maxChars}
+        self.saved_clipboard = "the user's own text"
+        self.panel = None
+        self.written = []
+        self._stop_stream = threading.Event()
+
+    def _close_panel(self):
+        self.closed = True
+
+
+def with_fake_clipboard(app, fn):
+    real = rewrite_buddy.winapi.set_clipboard_text
+    rewrite_buddy.winapi.set_clipboard_text = lambda t: app.written.append(t) or True
+    try:
+        fn()
+    finally:
+        rewrite_buddy.winapi.set_clipboard_text = real
+
+
+app = ClipboardApp()
+with_fake_clipboard(app, lambda: app._dismiss_panel())
+check("closing the panel puts the old clipboard back",
+      app.written == ["the user's own text"], repr(app.written))
+check("and does not put it back twice", app.saved_clipboard is None)
+
+app = ClipboardApp()
+with_fake_clipboard(app, lambda: (app._restore_clipboard(),
+                                  app._restore_clipboard()))
+check("a second restore is a no-op", len(app.written) == 1, repr(app.written))
+
+app = ClipboardApp(restore=False)
+with_fake_clipboard(app, lambda: app._dismiss_panel())
+check("a user who turned restore off is left alone", app.written == [], repr(app.written))
+
+app = ClipboardApp()
+app.saved_clipboard = None
+with_fake_clipboard(app, lambda: app._dismiss_panel())
+check("an empty clipboard is not written back as the word None",
+      app.written == [], repr(app.written))
+
+# An explicit None has to mean "restore an empty clipboard", not "work out what
+# to restore" -- the two used to be indistinguishable.
+app = ClipboardApp()
+with_fake_clipboard(app, lambda: app._restore_clipboard(None))
+check("restoring an explicitly empty clipboard writes nothing",
+      app.written == [] and app.saved_clipboard == "the user's own text", repr(app.written))
+
+# The capture paths hand in their own local, because self.saved_clipboard is
+# only set once the capture has actually succeeded.
+app = ClipboardApp()
+with_fake_clipboard(app, lambda: app._restore_clipboard("something else"))
+check("a caller's own saved value is honoured",
+      app.written == ["something else"], repr(app.written))
+
+src = open(rewrite_buddy.__file__, encoding="utf-8").read()
+check("the too-long and no-text bail-outs both restore it",
+      src.count("self._restore_clipboard(saved)") >= 3, str(src.count("self._restore_clipboard(saved)")))
+check("accept() hands the saved value to the paste thread and clears it",
+      "self.saved_clipboard = None\n        self._close_panel()" in src)
+
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

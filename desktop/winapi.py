@@ -246,7 +246,9 @@ def _write_clipboard_once(text: str) -> bool:
     if not _open_clipboard():
         return False
     try:
-        user32.EmptyClipboard()
+        # Fill the block BEFORE emptying the clipboard. EmptyClipboard first
+        # would mean an allocation failure left the user with nothing at all
+        # where they used to have their own text.
         data = ctypes.create_unicode_buffer(text)
         size = ctypes.sizeof(data)
         handle = kernel32.GlobalAlloc(GMEM_MOVEABLE, size)
@@ -258,6 +260,7 @@ def _write_clipboard_once(text: str) -> bool:
             return False
         ctypes.memmove(ptr, ctypes.byref(data), size)
         kernel32.GlobalUnlock(handle)
+        user32.EmptyClipboard()
         # Ownership passes to the clipboard on success; do not free the handle.
         if not user32.SetClipboardData(CF_UNICODETEXT, handle):
             kernel32.GlobalFree(handle)
@@ -325,14 +328,23 @@ def release_modifiers() -> None:
     time.sleep(0.03)
 
 
-def send_ctrl(letter: str) -> None:
+def send_ctrl(letter: str) -> bool:
+    """Synthesise Ctrl+<letter>. False means Windows refused to deliver it.
+
+    SendInput reports how many events it inserted, and it inserts none into a
+    window of a more privileged process (an app started as administrator) or
+    while a secure desktop such as the UAC prompt is up. Silently treating that
+    as "nothing was selected" sends the user hunting for a problem with their
+    selection that does not exist.
+    """
     vk = ord(letter.upper())
-    _send([
+    events = [
         _key_event(VK_CONTROL, up=False),
         _key_event(vk, up=False),
         _key_event(vk, up=True),
         _key_event(VK_CONTROL, up=True),
-    ])
+    ]
+    return _send(events) == len(events)
 
 # ----------------------------- foreground window -----------------------------
 

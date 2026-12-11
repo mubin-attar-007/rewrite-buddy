@@ -142,9 +142,44 @@ with tempfile.TemporaryDirectory() as tmp:
     check("corrupt config falls back to defaults instead of crashing",
           core.load_config()["provider"] == "gemini")
 
+    # A file half-written by something else is not valid UTF-8, and that raises
+    # UnicodeDecodeError rather than JSONDecodeError -- which used to escape
+    # load_config and stop the app from starting at all.
+    core.config_path().write_bytes(b'{"provider": "\xff\xfe gemini"}')
+    check("a config that is not even valid UTF-8 is survived",
+          core.load_config()["provider"] == "gemini")
+
     core.save_config({"provider": "ollama"})
     check("atomic save leaves no .tmp file",
           not list(core.config_dir().glob("*.tmp")))
+
+print("\n5. keystrokes and the clipboard report their own failures")
+# send_ctrl used to return None whatever happened, so a keystroke Windows had
+# refused -- which is what happens to a window owned by an elevated process --
+# came back from the capture as "select some text first".
+import winapi
+
+check("a real Ctrl+C is reported as delivered", winapi.send_ctrl("c") is True)
+check("the return value is a bool, not a count",
+      isinstance(winapi.send_ctrl("c"), bool))
+
+saved = winapi.get_clipboard_text()
+try:
+    check("a clipboard write round-trips",
+          winapi.set_clipboard_text("round trip") and
+          winapi.get_clipboard_text() == "round trip")
+    # The order inside _write_clipboard_once matters: emptying first would mean
+    # a failed allocation left the user with an empty clipboard rather than the
+    # text they had.
+    src = open(winapi.__file__, encoding="utf-8").read()
+    body = src.split("def _write_clipboard_once")[1].split("def set_clipboard_text")[0]
+    # The calls, not the comments that mention them.
+    check("the new text is prepared before the clipboard is emptied",
+          body.index("kernel32.GlobalAlloc(") < body.index("user32.EmptyClipboard()"))
+finally:
+    if saved is not None:
+        winapi.set_clipboard_text(saved)
+
 
 print("\n6. a frozen build looks for .env beside the exe")
 # Getting this wrong fails SILENTLY: PyInstaller unpacks a one-file build into

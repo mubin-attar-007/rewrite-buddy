@@ -37,6 +37,21 @@ def key_source(cfg: dict, provider: str) -> str:
     return source
 
 
+def request_timeout(cfg: dict) -> float:
+    """The user's own requestTimeout, clamped.
+
+    Every other reliability setting is honoured; this one used to be read from
+    nowhere, so raising it on a slow link did nothing. Clamped because the
+    config file is hand-editable: 0 would make every request fail instantly and
+    a stray large number would hang the app with no way out but the tray.
+    """
+    try:
+        value = float(cfg.get("requestTimeout") or 90)
+    except (TypeError, ValueError):
+        return 90.0
+    return max(5.0, min(value, 600.0))
+
+
 def _post(url: str, headers: dict, payload: dict, timeout: float = 90.0):
     body = json.dumps(payload).encode("utf-8")
     head = {"Content-Type": "application/json", "User-Agent": USER_AGENT}
@@ -144,7 +159,8 @@ def gemini_stream(cfg: dict, system: str, user: str, stop=None):
     }
 
     try:
-        response = _post(url, {"x-goog-api-key": effective_key(cfg, "gemini")}, payload)
+        response = _post(url, {"x-goog-api-key": effective_key(cfg, "gemini")}, payload,
+                         request_timeout(cfg))
     except urllib.error.HTTPError as err:
         _raise_http_error(err, "Gemini")
     except urllib.error.URLError as err:
@@ -204,7 +220,8 @@ def openrouter_stream(cfg: dict, system: str, user: str, stop=None):
     }
 
     try:
-        response = _post("https://openrouter.ai/api/v1/chat/completions", headers, payload)
+        response = _post("https://openrouter.ai/api/v1/chat/completions", headers, payload,
+                         request_timeout(cfg))
     except urllib.error.HTTPError as err:
         _raise_http_error(err, "OpenRouter")
     except urllib.error.URLError as err:
@@ -244,7 +261,7 @@ def ollama_stream(cfg: dict, system: str, user: str, stop=None):
     }
 
     try:
-        response = _post(f"{base}/api/chat", {}, payload)
+        response = _post(f"{base}/api/chat", {}, payload, request_timeout(cfg))
     except urllib.error.HTTPError as err:
         _raise_http_error(err, "Ollama")
     except urllib.error.URLError as err:
