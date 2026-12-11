@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Rewrite Buddy settings</title>
+  <link rel="stylesheet" href="options.css" />
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Rewrite Buddy</h1>
+      <p class="sub">Select text anywhere, press the hotkey, accept or reject the rewrite.</p>
+    </header>
+
+    <section>
+      <h2>Model provider</h2>
+      <label class="row">
+        <span class="lab">Provider</span>
+        <select id="provider">
+          <option value="gemini">Google Gemini &mdash; free tier available, needs a key</option>
+          <option value="openrouter">OpenRouter &mdash; any hosted model, pay per use</option>
+          <option value="ollama">Ollama &mdash; local model, free, private</option>
+          <option value="chrome-builtin">Chrome built-in &mdash; on-device Gemini Nano, free</option>
+        </select>
+      </label>
+
+      <div class="panel" data-for="gemini">
+        <label class="row">
+          <span class="lab">API key</span>
+          <span class="keywrap">
+            <input id="gm-key" type="password" placeholder="AIza..." autocomplete="off" spellcheck="false" />
+            <button id="gm-reveal" class="ghost" type="button">Show</button>
+          </span>
+        </label>
+        <label class="row">
+          <span class="lab">Model</span>
+          <input id="gm-model" type="text" list="gm-models" spellcheck="false" />
+        </label>
+        <datalist id="gm-models">
+          <option value="gemini-2.5-flash">balanced, good default</option>
+          <option value="gemini-2.5-flash-lite">fastest, cheapest</option>
+          <option value="gemini-2.0-flash">older, widely available</option>
+        </datalist>
+        <p class="note">
+          Get a key free at <b>aistudio.google.com/apikey</b>. Press <b>Test connection</b> below &mdash;
+          it lists exactly which models your key can use, so you can paste one in above.
+        </p>
+        <p class="note">
+          <b>On the free tier, Google may use your text to improve their products, and human reviewers
+          may read it.</b> That is the trade for not paying. Do not send anything confidential through it
+          &mdash; use Ollama for that. Enabling billing on the key switches off training use.
+          (Google states this training use does not apply in the UK, Switzerland, the EEA or the EU.)
+        </p>
+      </div>
+
+      <div class="panel" data-for="openrouter">
+        <label class="row">
+          <span class="lab">API key</span>
+          <span class="keywrap">
+            <input id="or-key" type="password" placeholder="sk-or-v1-..." autocomplete="off" spellcheck="false" />
+            <button id="or-reveal" class="ghost" type="button">Show</button>
+          </span>
+        </label>
+        <label class="row">
+          <span class="lab">Model</span>
+          <input id="or-model" type="text" list="or-models" spellcheck="false" />
+        </label>
+        <datalist id="or-models">
+          <option value="google/gemini-2.5-flash">cheap, fast, good at this</option>
+          <option value="anthropic/claude-haiku-4.5">cheap, strong writing</option>
+          <option value="openai/gpt-4.1-mini">cheap</option>
+          <option value="anthropic/claude-sonnet-4.5">best quality, pricier</option>
+          <option value="meta-llama/llama-3.3-70b-instruct">open weights</option>
+        </datalist>
+        <p class="note">
+          The key is stored in this browser profile only (<code>storage.local</code>, never synced).
+          Anyone with access to this computer or to the unpacked extension folder can read it.
+          Give it a spend limit in your OpenRouter dashboard, and never publish the extension with a key inside.
+        </p>
+      </div>
+
+      <div class="panel" data-for="ollama">
+        <label class="row">
+          <span class="lab">Endpoint</span>
+          <input id="ol-endpoint" type="text" spellcheck="false" />
+        </label>
+        <label class="row">
+          <span class="lab">Model</span>
+          <input id="ol-model" type="text" spellcheck="false" />
+        </label>
+        <p class="note">
+          Ollama must be running. If the browser blocks the request, restart it with
+          <code>OLLAMA_ORIGINS="*"</code> so extension origins are allowed.
+        </p>
+      </div>
+
+      <div class="panel" data-for="chrome-builtin">
+        <p class="note">
+          Runs Gemini Nano on this machine &mdash; no key, no cost, nothing leaves the device.
+          Needs a recent desktop Chrome and either more than 4&nbsp;GB of VRAM, or 16&nbsp;GB of RAM with
+          4+ CPU cores. The API is still being stabilised by Chrome, so it may be missing in your build.
+        </p>
+      </div>
+
+      <div class="actions">
+        <button id="test" class="primary" type="button">Test connection</button>
+        <span id="test-out" class="result"></span>
+      </div>
+    </section>
+
+    <section>
+      <h2>Behaviour</h2>
+      <label class="row">
+        <span class="lab">Default action</span>
+        <select id="default-action"></select>
+      </label>
+      <label class="row">
+        <span class="lab">Custom instruction</span>
+        <input id="custom-instruction" type="text" placeholder="used when you pick Custom" />
+      </label>
+      <label class="check">
+        <input id="auto-replace" type="checkbox" />
+        <span>Replace immediately, without showing me the result first</span>
+      </label>
+      <p class="note">Off is recommended. The panel always lets you reject a rewrite, and <code>Ctrl</code>+<code>Z</code> undoes an accepted one.</p>
+    </section>
+
+    <section>
+      <h2>Writing checks</h2>
+      <p class="note">
+        These run on your machine. No text leaves the browser, nothing is sent to an API,
+        and they work offline. Only the hotkey rewrite uses the model provider above.
+      </p>
+      <label class="check">
+        <input id="live-check" type="checkbox" />
+        <span>Underline mistakes as I type</span>
+      </label>
+      <label class="row">
+        <span class="lab">Spelling</span>
+        <select id="dialect">
+          <option value="us">American English</option>
+          <option value="gb">British English</option>
+          <option value="ca">Canadian English</option>
+          <option value="au">Australian English</option>
+        </select>
+      </label>
+      <label class="check">
+        <input id="style-suggestions" type="checkbox" />
+        <span>Also suggest clarity and style improvements, not just mistakes</span>
+      </label>
+
+      <label class="check">
+        <input id="tone-detection" type="checkbox" />
+        <span>Tell me how my writing is likely to come across</span>
+      </label>
+
+      <h3 class="subhead">Goals</h3>
+      <p class="note">
+        What you are writing, and who for. This is not a label &mdash; it changes which
+        checks run. Choosing <em>Creative</em> stops the passive-voice and long-sentence
+        suggestions; choosing <em>Formal</em> starts flagging contractions and slang.
+        It also goes into the rewrite prompt.
+      </p>
+      <div id="goal-fields" class="rules"></div>
+      <p id="goal-effect" class="note effect"></p>
+
+      <h3 class="subhead">Individual checks</h3>
+      <div id="rule-switches" class="rules"></div>
+
+      <h3 class="subhead">Personal dictionary</h3>
+      <label class="row stack">
+        <span class="lab">Never flag these</span>
+        <textarea id="dictionary" rows="4" spellcheck="false"
+          placeholder="One word per line&#10;Brand names, jargon, surnames"></textarea>
+      </label>
+
+      <h3 class="subhead">Turned off on these sites</h3>
+      <label class="row stack">
+        <span class="lab">Hostnames</span>
+        <textarea id="disabled-sites" rows="3" spellcheck="false"
+          placeholder="One hostname per line&#10;mail.google.com"></textarea>
+      </label>
+
+      <div class="row">
+        <button id="clear-ignored" class="ghost" type="button">Restore dismissed suggestions</button>
+        <span id="ignored-out" class="result"></span>
+      </div>
+    </section>
+
+    <section>
+      <h2>Hotkey</h2>
+      <p class="note">
+        Default is <kbd id="hk">Ctrl+Shift+K</kbd>. There is also a right-click menu item on any selection.
+      </p>
+      <div class="actions">
+        <button id="shortcuts" class="ghost" type="button">Change hotkey</button>
+      </div>
+    </section>
+
+    <footer>
+      <button id="save" class="primary">Save</button>
+      <span id="save-out" class="result"></span>
+    </footer>
+  </main>
+  <!-- Loaded as a classic script, before the module, so the goal field list
+       comes from the engine's own table rather than a second copy typed out
+       here. A content script cannot be imported: it is not a module. -->
+  <script src="../content/goals.js"></script>
+  <script type="module" src="options.js"></script>
+</body>
+</html>

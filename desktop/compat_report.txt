@@ -1,0 +1,31 @@
+
+Rewrite Buddy — real application compatibility
+================================================================
+Driving a fresh instance of each app with the real capture/replace
+mechanism. Nothing is typed unless the target owns the foreground.
+
+  SKIP  Notepad  —  could not take foreground focus safely
+        (retrying Notepad after: could not take foreground focus safely)
+  SKIP  Notepad  —  could not take foreground focus safely
+  PASS  WordPad  —  capture + replace verified
+  PASS  Notepad++  —  capture + replace verified
+  SKIP  Chrome  —  foreground is not our test window
+        (retrying Chrome after: foreground is not our test window)
+  SKIP  Chrome  —  foreground is not our test window
+  SKIP  Edge  —  foreground is not our test window
+        (retrying Edge after: foreground is not our test window)
+  PASS  Edge  —  capture + replace verified; web textarea
+  FAIL  Firefox  —  captured ''
+        (retrying Firefox after: captured '')
+  PASS  Firefox  —  capture + replace verified; web textarea
+
+Not driven by this harness, on purpose:
+  N/A   MS Word / Excel  —  Office reuses one process per app, so a launch joins your running instance. The harness would type into your open document and then force-kill it, losing unsaved work. WordPad is driven instead as the rich-text stand-in.
+  N/A   MS Outlook  —  opens your real mailbox; an automated keystroke could edit or send real mail
+  N/A   Slack  —  signed into your real workspace; a stray Enter could post a message to colleagues
+  N/A   MS Teams  —  same risk as Slack
+  N/A   VS Code  —  `code` attaches to your already-open window and would edit your real files
+  N/A   Terminals (cmd, PowerShell, Windows Terminal)  —  Ctrl+C is interrupt, not copy — the mechanism cannot work there by design
+
+================================================================
+4 passed, 0 failed, 2 skipped

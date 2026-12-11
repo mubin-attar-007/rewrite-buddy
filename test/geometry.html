@@ -1,0 +1,522 @@
+<!DOCTYPE html>
+<!-- Real-browser geometry check.
+     jsdom reports every DOMRect as zero, so underline POSITIONING is the one
+     part of this extension unit tests cannot judge. This page loads the real
+     checker + overlay as ordinary page scripts in real Chrome and verifies the
+     measured pixels against arithmetic derived from the CSS, which is an
+     independent source of truth. Run through test/geometry.mjs. -->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  body { margin: 0; font: 16px/24px "Courier New", monospace; }
+  /* Monospace with explicit metrics: character positions become predictable,
+     so a measured rect can be checked against a computed one. */
+  #ta, #narrow {
+    font: 16px/24px "Courier New", monospace;
+    padding: 10px; border: 2px solid #999; box-sizing: border-box;
+    display: block; margin: 0;
+  }
+  #ta { width: 600px; height: 120px; }
+  #narrow { width: 220px; height: 120px; }
+  #rich {
+    font: 16px/24px "Courier New", monospace;
+    width: 600px; padding: 10px; border: 2px solid #999;
+  }
+  #rich p { margin: 0; }
+</style>
+</head>
+<body>
+
+<textarea id="ta" spellcheck="false">Zero line teh here
+First line adn there
+Second one recieved ok</textarea>
+
+<textarea id="narrow" spellcheck="false">aaaa bbbb cccc dddd eeee ffff teh gggg</textarea>
+
+<div id="rich" contenteditable spellcheck="false"><p>Alpha teh first</p><p>Beta adn second</p><p>Gamma recieved third</p></div>
+
+<pre id="out"></pre>
+
+<script>
+  // Force shadow roots open so this harness can count the marks that were drawn.
+  const realAttach = Element.prototype.attachShadow;
+  Element.prototype.attachShadow = function (init) {
+    return realAttach.call(this, { ...init, mode: 'open' });
+  };
+  // live.js reads settings through chrome.storage; stub it for a plain page.
+  window.chrome = {
+    storage: {
+      local: { get: () => Promise.resolve({ settings: {} }) },
+      onChanged: { addListener: () => {} },
+    },
+  };
+</script>
+<script src="../content/rules.js"></script>
+<script src="../content/checker.js"></script>
+<script src="../content/metrics.js"></script>
+<script src="../content/underline.js"></script>
+<script src="../content/badge.js"></script>
+<script src="../content/live.js"></script>
+
+<script>
+let pass = 0, fail = 0;
+const out = document.getElementById('out');
+function log(s) { out.textContent += s + '\n'; }
+function check(name, cond, extra) {
+  if (cond) { pass++; log('PASS  ' + name); }
+  else { fail++; log('FAIL  ' + name + (extra !== undefined ? '  <- ' + extra : '')); }
+}
+// Pixel comparisons need a tolerance: subpixel layout and font hinting mean
+// "exactly equal" is the wrong assertion even when the code is right.
+function near(a, b, tol, name, extra) {
+  check(`${name} (${a.toFixed(1)} vs ${b.toFixed(1)}, tol ${tol})`,
+    Math.abs(a - b) <= tol, extra);
+}
+
+const U = window.__rbUnderline;
+const C = window.__rbChecker;
+const L = window.__rbLiveApi;
+
+/* Independent character width, measured by canvas rather than by the mirror,
+   so the mirror cannot "prove itself" correct. */
+function charWidth(font) {
+  const ctx = document.createElement('canvas').getContext('2d');
+  ctx.font = font;
+  return ctx.measureText('x'.repeat(100)).width / 100;
+}
+
+function run() {
+  log('=== engine loaded ===');
+  check('checker present', !!C);
+  check('overlay present', !!U);
+  check('live driver present', !!L);
+
+  /* ------------------ textarea: absolute pixel arithmetic ------------------ */
+  log('\n=== textarea rects match arithmetic from the CSS ===');
+  const ta = document.getElementById('ta');
+  const cs = getComputedStyle(ta);
+  const cw = charWidth(cs.font || '16px/24px "Courier New", monospace');
+  const lineH = parseFloat(cs.lineHeight);
+  const padL = parseFloat(cs.paddingLeft), padT = parseFloat(cs.paddingTop);
+  const bL = parseFloat(cs.borderLeftWidth), bT = parseFloat(cs.borderTopWidth);
+  const taR = ta.getBoundingClientRect();
+  log(`  charWidth=${cw.toFixed(3)} lineHeight=${lineH} pad=${padL}/${padT} border=${bL}/${bT}`);
+
+  const issues = C.check(ta.value);
+  log('  issues: ' + issues.map(i => i.text).join(', '));
+  check('checker found the three planted typos',
+    ['teh', 'adn', 'recieved'].every(w => issues.some(i => i.text === w)),
+    issues.map(i => i.text).join(','));
+
+  const lines = ta.value.split('\n');
+  for (const word of ['teh', 'adn', 'recieved']) {
+    const issue = issues.find(i => i.text === word);
+    if (!issue) { check('rect for ' + word, false, 'no issue'); continue; }
+
+    const rects = U.rectsForField(ta, issue.start, issue.end);
+    check(`${word}: got exactly one rect`, rects.length === 1, 'got ' + rects.length);
+    if (!rects.length) continue;
+    const r = rects[0];
+
+    // Where the word really is, computed from the text, not measured.
+    let lineIndex = 0, consumed = 0;
+    for (let i = 0; i < lines.length; i++) {
+      if (issue.start <= consumed + lines[i].length) { lineIndex = i; break; }
+      consumed += lines[i].length + 1;
+    }
+    const col = issue.start - consumed;
+
+    near(r.width, word.length * cw, 2.5, `${word}: width is ${word.length} chars`);
+    // Exact: the border must be present in the mirror or x drifts by its width.
+    near(r.left, taR.left + bL + padL + col * cw, 1.5, `${word}: x matches column ${col}`);
+    // getClientRects() returns the GLYPH box, which sits inside the line box
+    // with half the leading above it. That is what we want to underline.
+    const halfLeading = (lineH - r.height) / 2;
+    near(r.top, taR.top + bT + padT + lineIndex * lineH + halfLeading, 1.5,
+      `${word}: y matches line ${lineIndex} plus half-leading`);
+    check(`${word}: height is the glyph box, not the line box`,
+      r.height > 0 && r.height < lineH, `${r.height} vs lineHeight ${lineH}`);
+  }
+
+  /* ---------------------------- wrapped lines ----------------------------- */
+  log('\n=== a wrapped word lands on the wrapped line, not line zero ===');
+  const narrow = document.getElementById('narrow');
+  const nIssue = C.check(narrow.value).find(i => i.text === 'teh');
+  const nRects = U.rectsForField(narrow, nIssue.start, nIssue.end);
+  const nR = narrow.getBoundingClientRect();
+  check('wrapped field still yields a rect', nRects.length >= 1);
+  if (nRects.length) {
+    const firstLineTop = nR.top + parseFloat(getComputedStyle(narrow).borderTopWidth)
+      + parseFloat(getComputedStyle(narrow).paddingTop);
+    check('the word past the wrap point is below line zero',
+      nRects[0].top > firstLineTop + 10,
+      `top=${nRects[0].top.toFixed(1)} line0=${firstLineTop.toFixed(1)}`);
+    check('the rect stays inside the field horizontally',
+      nRects[0].left >= nR.left - 1 && nRects[0].left + nRects[0].width <= nR.right + 1,
+      `left=${nRects[0].left.toFixed(1)} right=${(nRects[0].left + nRects[0].width).toFixed(1)} field=${nR.left.toFixed(1)}..${nR.right.toFixed(1)}`);
+  }
+
+  log('\n=== the mirror wraps at exactly the same column as the field ===');
+  {
+    // border-box + padding + a thick border is the combination that exposed
+    // both mirror bugs: the width is re-deducted and the border disappears.
+    const bb = document.createElement('textarea');
+    bb.spellcheck = false;
+    bb.style.cssText = 'font:16px/24px "Courier New",monospace;box-sizing:border-box;' +
+      'padding:12px;border:5px solid #333;width:300px;height:400px;display:block;' +
+      'overflow:hidden;resize:none';
+    bb.value = Array.from({ length: 24 }, (_, i) => 'word' + i).join(' ');
+    document.body.appendChild(bb);
+
+    const bcs = getComputedStyle(bb);
+    const bLineH = parseFloat(bcs.lineHeight);
+    const padSum = parseFloat(bcs.paddingTop) + parseFloat(bcs.paddingBottom);
+
+    // Count the field's real lines INDEPENDENTLY of the mirror: scrollHeight
+    // equals the content height only while the content overflows, so collapse
+    // the box first. Height does not affect wrapping, only width does.
+    const tallHeight = bb.style.height;
+    bb.style.height = '1px';
+    const fieldLines = Math.round((bb.scrollHeight - padSum) / bLineH);
+    bb.style.height = tallHeight;        // restore so nothing is clipped below
+
+    // Measure every word through the mirror and count the distinct lines.
+    const seen = new Set();
+    let at = 0;
+    for (const w of bb.value.split(' ')) {
+      const start = bb.value.indexOf(w, at);
+      at = start + w.length;
+      const rr = U.rectsForField(bb, start, start + w.length);
+      if (rr.length) seen.add(Math.round(rr[0].top));
+    }
+    // The field must be tall enough to show every line, or clipping (which is
+    // deliberate) hides the last one and the counts disagree for the wrong reason.
+    log(`  field reports ${fieldLines} lines; mirror measured ${seen.size}`);
+    check('the mirror produces the same number of lines as the field',
+      seen.size === fieldLines, `mirror ${seen.size} vs field ${fieldLines}`);
+
+    // And the first word must start exactly at the content origin, border included.
+    const first = U.rectsForField(bb, 0, 5)[0];
+    const bbR = bb.getBoundingClientRect();
+    if (first) {
+      near(first.left, bbR.left + parseFloat(bcs.borderLeftWidth) + parseFloat(bcs.paddingLeft),
+        1.5, 'first word starts at the content origin (border counted)');
+    } else {
+      check('first word measurable in the border-box field', false);
+    }
+    bb.remove();
+  }
+
+  /* --------------------------- contenteditable ---------------------------- */
+  log('\n=== contenteditable rects follow the paragraph flow ===');
+  const rich = document.getElementById('rich');
+  const model = L.buildModel(rich);
+  const rIssues = C.check(model.text);
+  log('  model text: ' + JSON.stringify(model.text));
+  check('rich issues found', ['teh', 'adn', 'recieved'].every(w => rIssues.some(i => i.text === w)),
+    rIssues.map(i => i.text).join(','));
+
+  const tops = {};
+  for (const word of ['teh', 'adn', 'recieved']) {
+    const issue = rIssues.find(i => i.text === word);
+    if (!issue) continue;
+    const range = L.rangeFromModel(model.map, issue.start, issue.end);
+    check(`${word}: range resolves to its own text`, range && range.toString() === word,
+      range ? range.toString() : 'null');
+    const rects = U.rectsForRange(range);
+    check(`${word}: range yields a rect`, rects.length >= 1);
+    if (!rects.length) continue;
+    const r = rects[0];
+    tops[word] = r.top;
+    near(r.width, word.length * cw, 2.5, `${word}: rich width is ${word.length} chars`);
+    const rr = rich.getBoundingClientRect();
+    check(`${word}: rect sits inside the editable`,
+      r.top >= rr.top - 1 && r.top + r.height <= rr.bottom + 1 &&
+      r.left >= rr.left - 1 && r.left + r.width <= rr.right + 1,
+      `rect=${r.left.toFixed(0)},${r.top.toFixed(0)} host=${rr.left.toFixed(0)},${rr.top.toFixed(0)}..${rr.right.toFixed(0)},${rr.bottom.toFixed(0)}`);
+  }
+  check('each paragraph is one line lower than the last',
+    tops.teh < tops.adn && tops.adn < tops.recieved,
+    JSON.stringify(tops));
+  near(tops.adn - tops.teh, lineH, 3, 'paragraph 2 is exactly one line below paragraph 1');
+  near(tops.recieved - tops.adn, lineH, 3, 'paragraph 3 is exactly one line below paragraph 2');
+
+  /* ------------------------------- rendering ------------------------------ */
+  log('\n=== marks are actually drawn into the shadow root ===');
+  const drawn = U.render({ kind: 'field', el: ta }, issues);
+  check('render placed every issue', drawn === issues.length, `${drawn} of ${issues.length}`);
+  const host = document.querySelector('[data-rb-underlines]');
+  check('overlay host exists', !!host);
+  const shadow = host && host.shadowRoot;
+  check('shadow root is attached', !!shadow);
+  const marks = shadow ? shadow.querySelectorAll('.mark') : [];
+  check('one mark element per issue', marks.length === issues.length,
+    `${marks.length} marks for ${issues.length} issues`);
+  if (marks.length) {
+    const m = marks[0];
+    const mr = m.getBoundingClientRect();
+    check('a mark has real size on screen', mr.width > 1 && mr.height > 0,
+      `${mr.width.toFixed(1)}x${mr.height.toFixed(1)}`);
+    check('a mark carries the squiggle image',
+      getComputedStyle(m).backgroundImage.startsWith('url("data:image/svg+xml'),
+      getComputedStyle(m).backgroundImage.slice(0, 40));
+    check('the overlay does not intercept clicks',
+      getComputedStyle(host).pointerEvents === 'none');
+  }
+
+  /* ------------------------------ hit testing ----------------------------- */
+  log('\n=== clicking a squiggle finds the right issue ===');
+  for (const word of ['teh', 'adn', 'recieved']) {
+    const issue = issues.find(i => i.text === word);
+    const r = U.rectsForField(ta, issue.start, issue.end)[0];
+    if (!r) continue;
+    const hit = U.hitTest(r.left + r.width / 2, r.top + r.height - 1);
+    check(`a click on "${word}" returns "${word}"`, hit && hit.text === word,
+      hit ? hit.text : 'null');
+  }
+  const far = U.hitTest(5, 5);
+  check('a click away from any squiggle returns nothing', far === null,
+    far ? far.text : 'null');
+
+  /* ------------------------- scrolling inside a field --------------------- */
+  log('\n=== text scrolled out of a field is not underlined over the page ===');
+  const tall = document.createElement('textarea');
+  tall.spellcheck = false;
+  tall.style.cssText = 'font:16px/24px "Courier New",monospace;padding:10px;border:2px solid;' +
+    'box-sizing:border-box;width:400px;height:60px;display:block';
+  tall.value = 'teh one\nline two\nline three\nline four\nline five adn six';
+  document.body.appendChild(tall);
+  const beforeScroll = U.rectsForField(tall, 0, 3);
+  check('the first word is visible before scrolling', beforeScroll.length === 1,
+    'got ' + beforeScroll.length);
+  tall.scrollTop = 72;                   // push the first lines above the top edge
+  const afterScroll = U.rectsForField(tall, 0, 3);
+  check('after scrolling it is clipped away, not drawn over the page',
+    afterScroll.length === 0, 'got ' + afterScroll.length +
+    (afterScroll[0] ? ` at top=${afterScroll[0].top.toFixed(1)} field=${tall.getBoundingClientRect().top.toFixed(1)}` : ''));
+  const lateIssue = C.check(tall.value).find(i => i.text === 'adn');
+  const lateRects = U.rectsForField(tall, lateIssue.start, lateIssue.end);
+  check('a word scrolled INTO view is underlined', lateRects.length === 1,
+    'got ' + lateRects.length);
+
+  /* ------------------- categories, colours and layering ------------------- */
+  log('\n=== the four categories render in their own colours ===');
+  {
+    const mixed = document.createElement('div');
+    mixed.contentEditable = 'true';
+    mixed.spellcheck = false;
+    mixed.style.cssText = 'font:16px/24px "Courier New",monospace;width:700px;padding:10px;border:1px solid #999';
+    mixed.textContent =
+      'In order to utilize teh color scheme, basically I think it was written by very good people.';
+    document.body.appendChild(mixed);
+
+    const mModel = L.buildModel(mixed);
+    const mIssues = C.check(mModel.text, { dialect: 'gb' });
+    const byType = {};
+    for (const i of mIssues) byType[i.type] = (byType[i.type] || 0) + 1;
+    log('  categories found: ' + JSON.stringify(byType));
+    for (const cat of ['correctness', 'clarity', 'engagement']) {
+      check(`${cat} issues were found`, (byType[cat] || 0) > 0, JSON.stringify(byType));
+    }
+    check('spelling is still reported as spelling',
+      mIssues.some((i) => i.type === 'spelling' && i.text === 'teh'),
+      JSON.stringify(mIssues.map((i) => i.type + ':' + i.text)));
+
+    const placed = U.render({
+      kind: 'rich', el: mixed,
+      resolve: (a, b) => L.rangeFromModel(mModel.map, a, b),
+    }, mIssues);
+    check('every issue was placed', placed === mIssues.length, `${placed} of ${mIssues.length}`);
+
+    const shadowRoot = document.querySelector('[data-rb-underlines]').shadowRoot;
+    const drawnMarks = [...shadowRoot.querySelectorAll('.mark')];
+    const colours = new Set(drawnMarks.map((m) => {
+      const bg = getComputedStyle(m).backgroundImage;
+      const hex = decodeURIComponent(bg).match(/stroke=\"(#[0-9a-f]{6})\"/i);
+      return hex ? hex[1].toLowerCase() : null;
+    }));
+    log('  distinct squiggle colours drawn: ' + [...colours].join(', '));
+    check('at least three distinct colours are on screen', colours.size >= 3,
+      [...colours].join(','));
+    check('red is used for mistakes', colours.has(U.COLORS.spelling.toLowerCase()));
+    check('blue is used for clarity', colours.has(U.COLORS.clarity.toLowerCase()));
+
+    /* A sentence-wide advisory must coexist with the word issues inside it,
+       and a click must resolve to the word, not the sentence. */
+    const longText = 'This ' + 'very long '.repeat(18) + 'sentence here.';
+    const longField = document.createElement('textarea');
+    longField.spellcheck = false;
+    longField.style.cssText = 'font:16px/24px "Courier New",monospace;width:700px;height:200px;padding:10px;border:2px solid #999;display:block';
+    longField.value = longText;
+    document.body.appendChild(longField);
+
+    const lIssues = C.check(longField.value);
+    const sentenceIssue = lIssues.find((i) => i.rule === 'long-sentence');
+    const wordIssue = lIssues.find((i) => i.rule === 'intensifier' || i.rule === 'filler');
+    check('a sentence-wide advisory is reported', !!sentenceIssue,
+      JSON.stringify(lIssues.map((i) => i.rule)));
+    check('word-level issues inside it survive', !!wordIssue,
+      JSON.stringify(lIssues.map((i) => i.rule)));
+
+    U.render({ kind: 'field', el: longField }, lIssues);
+    if (sentenceIssue && wordIssue) {
+      const wr = U.rectsForField(longField, wordIssue.start, wordIssue.end)[0];
+      const picked = U.hitTest(wr.left + wr.width / 2, wr.top + wr.height - 1);
+      check('clicking a word inside a long sentence selects the WORD',
+        picked && picked.rule === wordIssue.rule,
+        picked ? picked.rule : 'null');
+      const outside = U.rectsForField(longField, sentenceIssue.start, sentenceIssue.end);
+      check('the sentence advisory is measurable too', outside.length >= 1);
+    }
+    mixed.remove();
+    longField.remove();
+  }
+
+  /* ------------------------------- metrics -------------------------------- */
+  log('\n=== metrics agree with the rendered document ===');
+  {
+    const text = ta.value;
+    const sum = window.__rbMetrics.summary(text, C.check(text));
+    check('metrics module is loaded', !!window.__rbMetrics);
+    check('word count is positive', sum.counts.words > 0, '' + sum.counts.words);
+    check('sentence count matches the three lines', sum.counts.sentences === 3,
+      '' + sum.counts.sentences);
+    check('a score was produced', typeof sum.score.value === 'number', '' + sum.score.value);
+    check('the three typos pulled the score below 100', sum.score.value < 100,
+      '' + sum.score.value);
+    check('reading time is reported', /sec|min/.test(sum.readingTime.text),
+      sum.readingTime.text);
+    log(`  score ${sum.score.value} (${sum.score.label}), ` +
+        `${sum.counts.words} words, ease ${sum.readability.ease}, ` +
+        `read ${sum.readingTime.text}`);
+  }
+
+  /* --------------------------- badge placement ---------------------------- */
+  log('\n=== the badge sits inside the field it belongs to ===');
+  {
+    const B = window.__rbBadge;
+    check('badge module is loaded', !!B);
+
+    const field = document.createElement('textarea');
+    field.spellcheck = false;
+    field.style.cssText = 'font:16px/24px "Courier New",monospace;width:420px;height:140px;' +
+      'padding:10px;border:2px solid #999;display:block;margin:20px';
+    field.value = 'teh cat sat on teh mat and it was basically fine here.';
+    document.body.appendChild(field);
+
+    // This page is long by now, so scroll the field into view before judging
+    // where its badge landed.
+    field.scrollIntoView({ block: 'center' });
+    const fIssues = C.check(field.value);
+    B.show({ kind: 'field', el: field }, fIssues, field.value);
+    B.place();
+
+    const host = document.querySelector('[data-rb-badge]');
+    check('the badge host is attached', !!host);
+    const dot = host.shadowRoot.querySelector('.dot');
+    const dr = dot.getBoundingClientRect();
+    const fr = field.getBoundingClientRect();
+    log(`  field ${fr.left.toFixed(0)},${fr.top.toFixed(0)}..${fr.right.toFixed(0)},${fr.bottom.toFixed(0)}` +
+        `  badge ${dr.left.toFixed(0)},${dr.top.toFixed(0)} ${dr.width.toFixed(0)}x${dr.height.toFixed(0)}`);
+
+    check('the badge has real size on screen', dr.width > 20 && dr.height > 20,
+      `${dr.width}x${dr.height}`);
+    check('it is inside the field horizontally',
+      dr.left >= fr.left && dr.right <= fr.right + 1,
+      `${dr.left.toFixed(1)}..${dr.right.toFixed(1)} vs ${fr.left.toFixed(1)}..${fr.right.toFixed(1)}`);
+    check('it is inside the field vertically',
+      dr.top >= fr.top && dr.bottom <= fr.bottom + 1,
+      `${dr.top.toFixed(1)}..${dr.bottom.toFixed(1)} vs ${fr.top.toFixed(1)}..${fr.bottom.toFixed(1)}`);
+    check('it is in the bottom-right corner',
+      dr.right > fr.left + fr.width * 0.7 && dr.bottom > fr.top + fr.height * 0.5);
+    check('the count on it matches the issue count',
+      dot.textContent === String(fIssues.length),
+      `${dot.textContent} vs ${fIssues.length}`);
+
+    /* The panel must open on screen, whichever edge the field is near. */
+    dot.click();
+    check('the panel opens', B.isOpen() === true);
+    const panel = host.shadowRoot.querySelector('.panel');
+    const pr = panel.getBoundingClientRect();
+    log(`  panel ${pr.left.toFixed(0)},${pr.top.toFixed(0)} ${pr.width.toFixed(0)}x${pr.height.toFixed(0)}`);
+    check('the panel has real size', pr.width > 200 && pr.height > 120,
+      `${pr.width}x${pr.height}`);
+    check('the panel is fully on screen',
+      pr.left >= 0 && pr.top >= 0 &&
+      pr.right <= window.innerWidth + 1 && pr.bottom <= window.innerHeight + 1,
+      `${pr.left.toFixed(0)},${pr.top.toFixed(0)},${pr.right.toFixed(0)},${pr.bottom.toFixed(0)} in ${window.innerWidth}x${window.innerHeight}`);
+    check('the score ring drew an arc',
+      !!panel.querySelector('.ring svg circle[stroke-dasharray]'));
+    check('the statistics block rendered',
+      panel.querySelectorAll('.stat').length >= 6,
+      '' + panel.querySelectorAll('.stat').length);
+
+    /* A field at the very bottom must flip the panel upward, not off-screen. */
+    const low = document.createElement('textarea');
+    low.spellcheck = false;
+    low.style.cssText = 'position:fixed;left:8px;bottom:4px;width:300px;height:40px;' +
+      'font:16px/24px "Courier New",monospace';
+    low.value = 'teh cat';
+    document.body.appendChild(low);
+    B.show({ kind: 'field', el: low }, C.check(low.value), low.value);
+    B.place();
+    const lowPanel = host.shadowRoot.querySelector('.panel');
+    if (lowPanel) {
+      const lr = lowPanel.getBoundingClientRect();
+      check('a panel near the bottom edge stays on screen',
+        lr.top >= 0 && lr.bottom <= window.innerHeight + 1,
+        `${lr.top.toFixed(0)}..${lr.bottom.toFixed(0)} in ${window.innerHeight}`);
+    } else {
+      check('a panel near the bottom edge stays on screen', false, 'panel vanished');
+    }
+
+    /* And a field scrolled out of view must lose its badge entirely rather
+       than leave a counter floating over unrelated content. */
+    const away = document.createElement('textarea');
+    away.spellcheck = false;
+    away.style.cssText = 'position:absolute;left:8px;top:40000px;width:300px;height:40px';
+    away.value = 'teh cat';
+    document.body.appendChild(away);
+    B.show({ kind: 'field', el: away }, C.check(away.value), away.value);
+    B.place();
+    check('an off-screen field gets no badge',
+      host.shadowRoot.querySelector('.dot').style.display === 'none',
+      host.shadowRoot.querySelector('.dot').style.display);
+    check('and its panel is closed', B.isOpen() === false);
+    away.remove();
+
+    B.destroy();
+    check('destroy removes the badge host', !document.querySelector('[data-rb-badge]'));
+    field.remove();
+    low.remove();
+  }
+
+  /* -------------------------------- cleanup ------------------------------- */
+  log('\n=== teardown ===');
+  U.destroy();
+  check('destroy removes the overlay', !document.querySelector('[data-rb-underlines]'));
+  check('destroy removes the mirror', !document.querySelector('[data-rb-mirror]'));
+
+  log(`\nRESULT ${pass} passed, ${fail} failed`);
+  document.title = fail ? `FAILED-${fail}` : `OK-${pass}`;
+}
+
+// Run SYNCHRONOUSLY. Deferring to fonts.ready/requestAnimationFrame raced
+// --dump-dom, which would snapshot the page before the checks had run and
+// report an empty result block. Courier New is a local system font, so there
+// is nothing to wait for; if it were ever missing, the width assertions below
+// would fail loudly rather than pass silently against a fallback face.
+try {
+  if (document.fonts && document.fonts.check && !document.fonts.check('16px "Courier New"')) {
+    log('NOTE  Courier New unavailable; widths are measured against a fallback.');
+  }
+  run();
+} catch (e) {
+  log('THREW ' + ((e && e.stack) || e));
+  log(`\nRESULT ${pass} passed, ${fail + 1} failed`);
+  document.title = 'THREW';
+}
+</script>
+</body>
+</html>

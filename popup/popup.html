@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Rewrite Buddy</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <header>
+    <h1>Rewrite Buddy</h1>
+    <span id="count" class="count" hidden></span>
+  </header>
+
+  <!-- Shown on pages where a content script cannot run, so the popup explains
+       itself instead of just appearing broken. -->
+  <p id="unavailable" class="unavailable" hidden></p>
+
+  <!-- Tone sits above the controls: it is the thing you glance at, and the
+       switches are the thing you reach for. -->
+  <div id="tone" class="tone" hidden></div>
+
+  <section id="controls">
+    <label class="toggle">
+      <input id="site" type="checkbox" />
+      <span class="text">
+        <span class="title">Check writing on this site</span>
+        <span id="host" class="sub">—</span>
+      </span>
+    </label>
+
+    <label class="toggle">
+      <input id="global" type="checkbox" />
+      <span class="text">
+        <span class="title">Underline mistakes as I type</span>
+        <span class="sub">Applies everywhere. Runs on your device.</span>
+      </span>
+    </label>
+
+    <label class="row">
+      <span class="lab">Spelling</span>
+      <select id="dialect">
+        <option value="us">American</option>
+        <option value="gb">British</option>
+        <option value="ca">Canadian</option>
+        <option value="au">Australian</option>
+      </select>
+    </label>
+  </section>
+
+  <footer>
+    <button id="options" type="button" class="link">All settings</button>
+    <button id="shortcuts" type="button" class="link">
+      Rewrite hotkey: <kbd id="hotkey">Ctrl+Shift+K</kbd>
+    </button>
+  </footer>
+
+  <script src="popup.js" type="module"></script>
+</body>
+</html>

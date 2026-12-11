@@ -1,0 +1,848 @@
+/* Live proofreading driver.
+ *
+ * Watches whatever the user is typing in, runs the local checker, and asks the
+ * underline layer to draw. No network, no API key, no cost — this half of the
+ * product works offline. The LLM half stays behind the hotkey.
+ *
+ * The subtle part is offsets. element.innerText is not the string the DOM
+ * actually holds: it collapses whitespace and invents newlines at block
+ * boundaries. Checking innerText and then positioning by text-node offsets
+ * puts underlines under the wrong words. So buildModel() produces the text and
+ * the offset->node map together, from one walk.
+ */
+(() => {
+  if (window.__rbLive) return;
+  window.__rbLive = true;
+
+  const DEBOUNCE_TYPING = 550;
+  const DEBOUNCE_FOCUS = 120;
+  const MIN_CHARS = 3;
+  const MAX_CHARS = 20000;
+
+  const CHECKABLE_INPUT_TYPES = new Set(['text', 'search', '']);
+  const BLOCK = /^(ADDRESS|ARTICLE|ASIDE|BLOCKQUOTE|BR|DD|DIV|DL|DT|FIELDSET|FIGCAPTION|FIGURE|FOOTER|FORM|H1|H2|H3|H4|H5|H6|HEADER|HR|LI|MAIN|NAV|OL|P|PRE|SECTION|TABLE|TD|TH|TR|UL)$/;
+
+  /* Editors where spell-checking is noise, not help. */
+  const CODE_EDITORS = '.cm-content, .cm-editor, .monaco-editor, .ace_editor, .CodeMirror, [data-mode-id]';
+  /* The de-facto opt-out attributes sites already use to turn Grammarly off.
+   * Honouring them is free and it is what a well-behaved writing tool does. */
+  const OPT_OUT = '[data-gramm="false"], [data-gramm_editor="false"], [data-enable-grammarly="false"], [data-rb-ignore]';
+
+  let enabled = true;
+  let attached = null;      // the element we are watching
+  let model = null;         // { text, map } for the attached element
+  let issues = [];
+  let ignored = new Set();  // "rule:text" the user dismissed, persisted
+  let checkOptions = {};    // dialect, dictionary, rule switches
+  let goals = null;
+  let toneOn = true;
+  let toneResult = null;
+  let card = null;          // suggestion popover
+  let checkTimer = 0;
+  let drawPending = false;
+
+  const checker = () => window.__rbChecker;
+  const overlay = () => window.__rbUnderline;
+  const badge = () => window.__rbBadge;
+  const tone = () => window.__rbTone;
+  const goalsApi = () => window.__rbGoals;
+
+  /* ------------------------------- settings ------------------------------- */
+
+  async function loadPrefs() {
+    let s = {};
+    try {
+      ({ settings: s = {} } = await chrome.storage.local.get('settings'));
+    } catch {
+      s = {};
+    }
+    /* The goal profile is resolved here, once per settings change, rather than
+     * on every keystroke: it is pure table lookup but it runs for every field
+     * on the page and the result cannot change between checks. */
+    goals = s.goals || null;
+    const g = goalsApi() ? goalsApi().resolve(goals, { disabledRules: s.disabledRules || [] }) : null;
+    toneOn = s.toneDetection !== false;
+
+    checkOptions = {
+      dialect: s.dialect || 'us',
+      dictionary: s.dictionary || [],
+      disabledRules: g ? g.disabledRules : (s.disabledRules || []),
+      enabledRules: g ? g.enabledRules : [],
+      maxSentenceWords: g ? g.maxSentenceWords : undefined,
+      style: s.styleSuggestions !== false,
+    };
+    ignored = new Set(s.ignoredIssues || []);
+
+    if (s.liveCheck === false) return false;
+    return !(s.liveDisabledSites || []).includes(location.hostname);
+  }
+
+  /** Dismissals must outlive the tab, or the same brand name is queried on
+   *  every page load until the user gives up and turns the tool off. */
+  async function persistIgnored() {
+    try {
+      const { settings } = await chrome.storage.local.get('settings');
+      const next = { ...(settings || {}), ignoredIssues: [...ignored].slice(-500) };
+      await chrome.storage.local.set({ settings: next });
+    } catch { /* a failed write costs this session's dismissals, nothing more */ }
+  }
+
+  async function addToDictionary(word) {
+    try {
+      const { settings } = await chrome.storage.local.get('settings');
+      const base = settings || {};
+      const list = base.dictionary || [];
+      if (!list.some((w) => w.toLowerCase() === word.toLowerCase())) list.push(word);
+      await chrome.storage.local.set({ settings: { ...base, dictionary: list } });
+      checkOptions.dictionary = list;
+    } catch { /* ignore */ }
+  }
+
+  /* ---------------------------- target selection -------------------------- */
+
+  /** Every real browser implements isContentEditable; jsdom does not, and the
+   *  attribute is the spec's own source of truth, so fall back to it. */
+  function isEditable(el) {
+    if (typeof el.isContentEditable === 'boolean') return el.isContentEditable;
+    let node = el;
+    while (node && node.nodeType === 1) {
+      if (node.hasAttribute('contenteditable')) {
+        const v = (node.getAttribute('contenteditable') || '').toLowerCase();
+        return v !== 'false';          // "", "true" and "plaintext-only" are all editable
+      }
+      node = node.parentElement;
+    }
+    return false;
+  }
+
+  function isCheckable(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.closest(OPT_OUT) || el.closest(CODE_EDITORS)) return false;
+    // spellcheck="false" is the standard way a page says "do not check this".
+    // The IDL property is the browser's inherited answer; the attribute lookup
+    // covers engines that do not implement it.
+    if (el.spellcheck === false || el.closest('[spellcheck="false"]')) return false;
+
+    if (el.tagName === 'TEXTAREA') return !el.disabled && !el.readOnly;
+    if (el.tagName === 'INPUT') {
+      const type = (el.type || '').toLowerCase();
+      return CHECKABLE_INPUT_TYPES.has(type) && !el.disabled && !el.readOnly;
+    }
+    if (isEditable(el)) {
+      // Focus often lands on an inner node; check the whole field, not a fragment.
+      let host = el;
+      while (host.parentElement && isEditable(host.parentElement)) host = host.parentElement;
+      return !host.closest(OPT_OUT) && !host.closest(CODE_EDITORS) ? host : false;
+    }
+    return false;
+  }
+
+  function resolveTarget(el) {
+    const ok = isCheckable(el);
+    if (!ok) return null;
+    if (ok === true) {
+      return el.tagName === 'TEXTAREA' || el.tagName === 'INPUT'
+        ? { kind: 'field', el }
+        : { kind: 'rich', el };
+    }
+    return { kind: 'rich', el: ok };   // isCheckable returned the editable host
+  }
+
+  /* --------------------------- text + offset model ------------------------ */
+
+  /** One walk produces both the string we check and the map back to the DOM.
+   *  Synthetic newlines at block boundaries get no node, so a Range can never
+   *  be asked to point at a character that does not exist in the document. */
+  function buildModel(el) {
+    if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+      return { text: el.value || '', map: null };
+    }
+
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        if (!node.nodeValue) return NodeFilter.FILTER_REJECT;
+        const parent = node.parentElement;
+        if (!parent) return NodeFilter.FILTER_REJECT;
+        const tag = parent.tagName;
+        if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT') return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+
+    let text = '';
+    const map = [];
+    let lastBlock = null;
+    let node;
+
+    while ((node = walker.nextNode())) {
+      const block = nearestBlock(node, el);
+
+      // Pretty-printed markup puts whitespace-only nodes BETWEEN blocks. The
+      // browser renders nothing for those, so neither do we — otherwise the
+      // indentation becomes text and the spacing rules flag their own padding.
+      // Whitespace INSIDE a block is kept: it is the space in "Hello <b>you</b>".
+      if (!node.nodeValue.trim() && block !== lastBlock) continue;
+
+      if (lastBlock !== null && block !== lastBlock && text && !text.endsWith('\n')) {
+        text += '\n';                       // synthetic: intentionally unmapped
+      }
+      lastBlock = block;
+      map.push({ start: text.length, end: text.length + node.nodeValue.length, node });
+      text += node.nodeValue;
+    }
+    return { text, map };
+  }
+
+  function nearestBlock(node, root) {
+    let el = node.parentElement;
+    while (el && el !== root.parentElement) {
+      if (BLOCK.test(el.tagName)) return el;
+      el = el.parentElement;
+    }
+    return root;
+  }
+
+  /** Offsets in model.text -> a live DOM Range. */
+  function rangeFromModel(map, start, end) {
+    if (!map || !map.length) return null;
+    const range = document.createRange();
+    let startSet = false;
+
+    for (const run of map) {
+      if (!startSet && start < run.end) {
+        range.setStart(run.node, Math.max(0, start - run.start));
+        startSet = true;
+      }
+      if (startSet && end <= run.end) {
+        range.setEnd(run.node, Math.max(0, Math.min(run.node.nodeValue.length, end - run.start)));
+        return range;
+      }
+    }
+    if (startSet) {
+      const last = map[map.length - 1];
+      range.setEnd(last.node, last.node.nodeValue.length);
+      return range;
+    }
+    return null;
+  }
+
+  /* -------------------------------- checking ------------------------------ */
+
+  function keyOf(issue) {
+    return `${issue.rule || issue.type}:${(issue.text || '').trim().toLowerCase()}`;
+  }
+
+  function runCheck() {
+    if (!enabled || !attached) return;
+    const engine = checker();
+    if (!engine) return;
+
+    model = buildModel(attached.el);
+    if (!model.text || model.text.length < MIN_CHARS || model.text.length > MAX_CHARS) {
+      issues = [];
+      overlay()?.clear();
+      closeCard();
+      // An empty field gets no badge; a long or clean one still does, because
+      // the badge is also how the user reaches the document statistics.
+      if (model.text) badge()?.show(attached, [], model.text); else badge()?.hide();
+      return;
+    }
+
+    const before = issues.length;
+    issues = engine.check(model.text, checkOptions).filter((i) => !ignored.has(keyOf(i)));
+    /* Tone reads the same text the checker just read, on the same tick, so the
+     * badge can never show a tone for one version of the field and a count for
+     * another. It is pure arithmetic over word lists -- no network, no model. */
+    toneResult = (toneOn && tone())
+      ? tone().detect(model.text, { goals })
+      : null;
+    draw();
+    // Announce only on a change, or every keystroke would interrupt the user.
+    if (issues.length !== before) {
+      announce(issues.length
+        ? `${issues.length} writing suggestion${issues.length === 1 ? '' : 's'}. ` +
+          'Press Control period to review.'
+        : 'No writing suggestions.');
+    }
+  }
+
+  function scheduleCheck(delay) {
+    clearTimeout(checkTimer);
+    checkTimer = setTimeout(runCheck, delay);
+  }
+
+  /* -------------------------------- drawing ------------------------------- */
+
+  function draw() {
+    if (!attached || !overlay()) return;
+    const t = attached.kind === 'field'
+      ? { kind: 'field', el: attached.el }
+      : { kind: 'rich', el: attached.el, resolve: (s, e) => rangeFromModel(model?.map, s, e) };
+    overlay().render(t, issues);
+    badge()?.show(attached, issues, model?.text || '', {
+      tone: toneResult,
+      goals,
+      goalSummary: goalsApi() ? goalsApi().describe(goals) : '',
+    });
+    if (card) positionCard();
+  }
+
+  /** Scroll and resize change geometry, not text. Re-measure, never re-check. */
+  function scheduleDraw() {
+    if (drawPending) return;
+    drawPending = true;
+    requestAnimationFrame(() => {
+      drawPending = false;
+      if (!attached) return;
+      if (issues.length) draw(); else badge()?.place();
+    });
+  }
+
+  /* ------------------------------ suggestion card ------------------------- */
+
+  function buildCard() {
+    const host = document.createElement('div');
+    host.setAttribute('data-rb-card', '');
+    host.style.cssText = [
+      'all:initial', 'position:fixed', 'top:0', 'left:0', 'z-index:2147483647',
+    ].map((d) => d + ' !important').join(';');
+
+    const root = host.attachShadow({ mode: 'closed' });
+    const style = document.createElement('style');
+    style.textContent = `
+      :host { all: initial; }
+      .card {
+        position: fixed;
+        min-width: 210px; max-width: 320px;
+        background: #fff; color: #1a1a1a;
+        border: 1px solid rgba(0,0,0,.12);
+        border-radius: 10px;
+        box-shadow: 0 8px 28px rgba(0,0,0,.18);
+        font: 13px/1.45 -apple-system, "Segoe UI", system-ui, sans-serif;
+        padding: 10px 12px 8px;
+      }
+      .msg { color: #5b5b5b; margin-bottom: 8px; }
+      .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+      button {
+        font: inherit; cursor: pointer; border-radius: 6px;
+        padding: 4px 10px; border: 1px solid transparent;
+      }
+      .fix { background: #18794e; color: #fff; font-weight: 600; }
+      .fix:hover { background: #146c45; }
+      .ghost { background: transparent; color: #6b6b6b; border-color: rgba(0,0,0,.14); }
+      .ghost:hover { background: rgba(0,0,0,.04); }
+      /* A visible focus ring is the whole point of keyboard access: the user
+         has to be able to see which button Enter will press. */
+      button:focus-visible, button:focus {
+        outline: 2px solid #3b82f6;
+        outline-offset: 2px;
+      }
+      .hint {
+        margin-top: 8px; padding-top: 6px;
+        border-top: 1px solid rgba(0,0,0,.08);
+        font-size: 11.5px; color: #8b8b8b;
+      }
+      kbd {
+        font: 11px/1 ui-monospace, Consolas, monospace;
+        background: rgba(0,0,0,.06); border-radius: 3px;
+        padding: 2px 4px; margin: 0 1px;
+      }
+      @media (prefers-color-scheme: dark) {
+        .card { background: #232323; color: #ececec; border-color: rgba(255,255,255,.14); }
+        .msg { color: #a9a9a9; }
+        .ghost { color: #b4b4b4; border-color: rgba(255,255,255,.18); }
+        .ghost:hover { background: rgba(255,255,255,.07); }
+        .hint { color: #8b8b8b; border-top-color: rgba(255,255,255,.1); }
+        kbd { background: rgba(255,255,255,.1); }
+      }`;
+
+    const box = document.createElement('div');
+    box.className = 'card';
+    // A dialog is a permitted popup type for this pattern, and it is what makes
+    // a screen reader announce the card as a unit rather than as loose buttons.
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-modal', 'false');
+    box.setAttribute('aria-label', 'Writing suggestion');
+    const msg = document.createElement('div');
+    msg.className = 'msg';
+    msg.id = 'rb-msg';
+    box.setAttribute('aria-describedby', 'rb-msg');
+    const row = document.createElement('div');
+    row.className = 'row';
+    const hint = document.createElement('div');
+    hint.className = 'hint';
+    box.append(msg, row, hint);
+    root.append(style, box);
+    (document.body || document.documentElement).appendChild(host);
+    return { host, box, msg, row, hint };
+  }
+
+  /* An off-screen live region. Without it the number of suggestions is never
+   * announced, which leaves a screen-reader user with no idea the tool found
+   * anything at all. */
+  let announcer = null;
+
+  function announce(message) {
+    if (!announcer || !announcer.isConnected) {
+      announcer = document.createElement('div');
+      announcer.setAttribute('data-rb-announce', '');
+      announcer.setAttribute('role', 'status');
+      announcer.setAttribute('aria-live', 'polite');
+      // The standard visually-hidden recipe: off-screen but still read out.
+      // display:none or visibility:hidden would remove it from the
+      // accessibility tree entirely and nothing would ever be announced.
+      // clip is deprecated but still honoured; clip-path is its replacement,
+      // so both are set.
+      announcer.style.cssText = [
+        'position:fixed', 'width:1px', 'height:1px', 'margin:-1px',
+        'padding:0', 'overflow:hidden', 'clip:rect(0,0,0,0)',
+        'clip-path:inset(50%)', 'white-space:nowrap', 'border:0',
+      ].map((d) => d + ' !important').join(';');
+      (document.body || document.documentElement).appendChild(announcer);
+    }
+    // Re-setting identical text does not re-announce, so clear first.
+    announcer.textContent = '';
+    setTimeout(() => { if (announcer) announcer.textContent = message; }, 30);
+  }
+
+  function openCard(issue, fromKeyboard = false) {
+    closeCard();
+    card = { ...buildCard(), issue, returnFocusTo: document.activeElement };
+    card.msg.textContent = issue.message;
+
+    for (const replacement of (issue.replacements || []).slice(0, 3)) {
+      const b = document.createElement('button');
+      b.className = 'fix';
+      b.textContent = replacement;
+      b.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        applyFix(issue, replacement);
+      });
+      card.row.appendChild(b);
+    }
+
+    const skip = document.createElement('button');
+    skip.className = 'ghost';
+    skip.textContent = 'Ignore';
+    skip.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      ignored.add(keyOf(issue));
+      issues = issues.filter((i) => !ignored.has(keyOf(i)));
+      closeCard();
+      draw();
+      persistIgnored();
+    });
+    card.row.appendChild(skip);
+
+    // Only offered for whole words: "add to dictionary" makes no sense for a
+    // punctuation or sentence-length suggestion.
+    if (/^[A-Za-z][A-Za-z'’-]*$/.test((issue.text || '').trim())) {
+      const learn = document.createElement('button');
+      learn.className = 'ghost';
+      learn.textContent = 'Add to dictionary';
+      learn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const word = issue.text.trim();
+        closeCard();
+        addToDictionary(word).then(() => {
+          issues = issues.filter((i) => (i.text || '').trim().toLowerCase() !== word.toLowerCase());
+          draw();
+        });
+      });
+      card.row.appendChild(learn);
+    }
+
+    card.hint.append(
+      kbd('Tab'), txt(' to move, '), kbd('Enter'), txt(' to apply, '),
+      kbd('Esc'), txt(' to close'));
+
+    positionCard(fromKeyboard);
+    // positionCard closes the card when it cannot place it, so re-check.
+    if (!card) return false;
+
+    // Opened from the keyboard, the keyboard has to be able to reach it: move
+    // focus into the card so Tab and Enter work without touching the mouse.
+    if (fromKeyboard) {
+      const first = card.row.querySelector('button');
+      if (first) first.focus();
+    }
+    announce(`${issue.message} ${issue.replacements?.length
+      ? 'Suggested: ' + issue.replacements.join(', ') : ''}`.trim());
+    return true;
+  }
+
+  const txt = (t) => document.createTextNode(t);
+  function kbd(label) {
+    const node = document.createElement('kbd');
+    node.textContent = label;
+    return node;
+  }
+
+  /** Open the suggestion nearest the caret, moving forward or back through
+   *  them. This is the only way a keyboard user can reach a squiggle at all:
+   *  the overlay is pointer-events:none and has nothing to tab to. */
+  function cycleIssue(direction) {
+    if (!attached || !issues.length) {
+      if (attached) announce('No writing suggestions in this field.');
+      return false;
+    }
+    const caret = caretOffset();
+    const ordered = [...issues].sort((a, b) => a.start - b.start);
+
+    let next;
+    if (card) {
+      // Already on one: step to the neighbour so repeated presses walk the list.
+      const at = ordered.findIndex((i) => i.start === card.issue.start &&
+        i.end === card.issue.end && i.rule === card.issue.rule);
+      next = ordered[(at + direction + ordered.length) % ordered.length];
+    } else if (direction > 0) {
+      next = ordered.find((i) => i.start >= caret) || ordered[0];
+    } else {
+      next = [...ordered].reverse().find((i) => i.end <= caret) || ordered[ordered.length - 1];
+    }
+    if (!next) return false;
+
+    // Select the span: it scrolls the issue into view and shows the user which
+    // words the suggestion is about, the same way clicking a squiggle does.
+    revealIssue(next);
+
+    const index = ordered.indexOf(next) + 1;
+    if (!openCard(next, true)) return false;
+    announce(`Suggestion ${index} of ${ordered.length}. ${next.message}`);
+    return true;
+  }
+
+  function revealIssue(issue) {
+    if (!attached) return;
+    try {
+      if (attached.kind === 'field') {
+        attached.el.focus({ preventScroll: false });
+        attached.el.setSelectionRange(issue.start, issue.end);
+      } else {
+        const range = rangeFromModel(model?.map, issue.start, issue.end);
+        if (!range) return;
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+        range.startContainer.parentElement?.scrollIntoView(
+          { block: 'nearest', inline: 'nearest' });
+      }
+    } catch { /* selection is a nicety; never let it stop the card */ }
+  }
+
+  function caretOffset() {
+    if (!attached) return 0;
+    if (attached.kind === 'field') return attached.el.selectionStart || 0;
+    // In a rich editor, map the live selection back through the offset model.
+    try {
+      const sel = window.getSelection();
+      if (!sel || !sel.rangeCount || !model?.map) return 0;
+      const node = sel.getRangeAt(0).startContainer;
+      const at = sel.getRangeAt(0).startOffset;
+      for (const run of model.map) {
+        if (run.node === node) return run.start + at;
+      }
+    } catch { /* fall through */ }
+    return 0;
+  }
+
+  function positionCard(anchorToFieldIfNeeded = false) {
+    if (!card || !attached) return;
+    const rects = attached.kind === 'field'
+      ? overlay().rectsForField(attached.el, card.issue.start, card.issue.end)
+      : rectsViaResolve(card.issue);
+    let r = rects && rects[0];
+
+    // An issue that cannot be measured — scrolled out of the field, or a
+    // transient layout — must not make the suggestion unreachable from the
+    // keyboard. Anchor to the field, and failing that to the viewport: a card
+    // in a slightly odd place beats a keyboard user getting nothing at all,
+    // with no way to tell whether the shortcut even worked.
+    if (!r && anchorToFieldIfNeeded) {
+      const f = attached.el?.getBoundingClientRect();
+      r = (f && (f.width || f.height))
+        ? { left: f.left, top: f.top, width: f.width, height: f.height }
+        : { left: 12, top: 12, width: 0, height: 0 };
+    }
+    if (!r) { closeCard(); return; }
+
+    const box = card.box;
+    box.style.visibility = 'hidden';
+    box.style.left = '0px';
+    box.style.top = '0px';
+    const w = box.offsetWidth || 240;
+    const h = box.offsetHeight || 80;
+
+    const top = (r.top ?? r.y);
+    let x = Math.max(8, Math.min((r.left ?? r.x), window.innerWidth - w - 8));
+    let y = top + (r.height || 0) + 8;
+    if (y + h > window.innerHeight - 8) y = Math.max(8, top - h - 8);
+
+    box.style.left = x + 'px';
+    box.style.top = y + 'px';
+    box.style.visibility = 'visible';
+  }
+
+  function rectsViaResolve(issue) {
+    const range = rangeFromModel(model?.map, issue.start, issue.end);
+    if (!range) return [];
+    try {
+      return Array.from(range.getClientRects());
+    } catch {
+      return [];
+    }
+  }
+
+  function closeCard() {
+    if (!card) return;
+    const returnTo = card.returnFocusTo;
+    const hadFocusInside = card.host.contains(document.activeElement) ||
+      document.activeElement === card.host;
+    try { card.host.remove(); } catch { /* ignore */ }
+    card = null;
+    // Removing a focused element drops focus to <body>, which strands a
+    // keyboard user outside the field they were editing.
+    if (hadFocusInside) {
+      const target = (returnTo && returnTo.isConnected ? returnTo : attached?.el);
+      try { target?.focus(); } catch { /* ignore */ }
+    }
+  }
+
+  /* -------------------------------- applying ------------------------------ */
+
+  /** execCommand is the only path that keeps the page's native undo stack, so
+   *  it is tried first — but it is deprecated, absent in some embedders, and
+   *  can throw in sandboxed documents. Never let it take the fix down with it. */
+  function tryExecInsert(value) {
+    try {
+      return typeof document.execCommand === 'function' &&
+        document.execCommand('insertText', false, value);
+    } catch {
+      return false;
+    }
+  }
+
+  function applyFix(issue, replacement) {
+    if (!attached) return;
+    const value = replacement != null ? replacement : issue.replacements[0];
+    const el = attached.el;
+    closeCard();
+
+    if (attached.kind === 'field') {
+      el.focus();
+      const caretWas = el.selectionStart;
+      try { el.setSelectionRange(issue.start, issue.end); } catch { /* ignore */ }
+      if (!tryExecInsert(value)) {
+        const next = el.value.slice(0, issue.start) + value + el.value.slice(issue.end);
+        setFieldValue(el, next);
+      }
+      const delta = value.length - (issue.end - issue.start);
+      if (caretWas != null && caretWas > issue.end) {
+        try { el.setSelectionRange(caretWas + delta, caretWas + delta); } catch { /* ignore */ }
+      }
+    } else {
+      const range = rangeFromModel(model?.map, issue.start, issue.end);
+      if (!range) return;
+      const sel = window.getSelection();
+      el.focus();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      if (!tryExecInsert(value)) {
+        range.deleteContents();
+        range.insertNode(document.createTextNode(value));
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    }
+
+    announce(`Replaced with ${value || 'nothing'}.`);
+    // Positions after the edit moved; a fresh check is cheap and always right.
+    scheduleCheck(DEBOUNCE_FOCUS);
+  }
+
+  /** React tracks its own value; the native setter is what makes it notice. */
+  function setFieldValue(el, next) {
+    const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+    if (setter) setter.call(el, next); else el.value = next;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  /* -------------------------------- lifecycle ----------------------------- */
+
+  function attach(t) {
+    if (attached && attached.el === t.el) return;
+    detach();
+    attached = t;
+    t.el.addEventListener('input', onInput, true);
+    t.el.addEventListener('scroll', scheduleDraw, true);
+    scheduleCheck(DEBOUNCE_FOCUS);
+  }
+
+  function detach() {
+    if (attached) {
+      attached.el.removeEventListener('input', onInput, true);
+      attached.el.removeEventListener('scroll', scheduleDraw, true);
+    }
+    attached = null;
+    model = null;
+    issues = [];
+    clearTimeout(checkTimer);
+    closeCard();
+    overlay()?.clear();
+    badge()?.hide();
+  }
+
+  function onInput() {
+    closeCard();
+    scheduleCheck(DEBOUNCE_TYPING);
+  }
+
+  function onFocusIn(e) {
+    if (!enabled) return;
+    if (badge()?.owns(e.target)) return;
+    if (card && (e.target === card.host || card.host.contains(e.target))) return;
+    const t = resolveTarget(e.target);
+    if (t) attach(t); else detach();
+  }
+
+  function onPointerDown(e) {
+    if (!enabled) return;
+    if (badge()?.owns(e.target)) return;
+    if (card) {
+      if (e.target === card.host || card.host.contains(e.target)) return;
+      closeCard();
+    }
+    badge()?.close();
+    if (!attached || !issues.length) return;
+    const hit = overlay()?.hitTest(e.clientX, e.clientY);
+    if (hit) openCard(hit);
+  }
+
+  function onKeyDown(e) {
+    if (!enabled) return;
+
+    if (e.key === 'Escape') {
+      if (card) {
+        e.stopPropagation();
+        closeCard();
+      } else if (badge()?.isOpen()) {
+        e.stopPropagation();
+        badge().close();
+      }
+      return;
+    }
+
+    // Ctrl+. and Ctrl+, walk the suggestions. Period/comma are what this class
+    // of tool has settled on, and they do not collide with the page's own
+    // editing shortcuts the way the arrow keys would.
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === '.' || e.key === ',')) {
+      if (!attached) return;
+      if (cycleIssue(e.key === '.' ? 1 : -1)) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      return;
+    }
+
+    // Tab out of the last control closes the card instead of dumping focus
+    // into the page behind it.
+    if (e.key === 'Tab' && card && card.host.contains(document.activeElement)) {
+      const buttons = [...card.row.querySelectorAll('button')];
+      const at = buttons.indexOf(document.activeElement);
+      if (at === -1) return;
+      const leaving = e.shiftKey ? at === 0 : at === buttons.length - 1;
+      if (leaving) {
+        e.preventDefault();
+        closeCard();
+      }
+    }
+  }
+
+  /* --------------------------------- start -------------------------------- */
+
+  function start() {
+    // Picking a category in the badge opens the first suggestion of that kind.
+    badge()?.onPick((issue) => openCard(issue));
+    document.addEventListener('focusin', onFocusIn, true);
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('scroll', scheduleDraw, true);
+    window.addEventListener('resize', scheduleDraw);
+
+    const t = resolveTarget(document.activeElement);
+    if (t) attach(t);
+  }
+
+  function stop() {
+    document.removeEventListener('focusin', onFocusIn, true);
+    document.removeEventListener('pointerdown', onPointerDown, true);
+    document.removeEventListener('keydown', onKeyDown, true);
+    window.removeEventListener('scroll', scheduleDraw, true);
+    window.removeEventListener('resize', scheduleDraw);
+    detach();
+    overlay()?.destroy();
+    badge()?.destroy();
+    try { announcer?.remove(); } catch { /* ignore */ }
+    announcer = null;
+  }
+
+  /* The popup asks the page what it is seeing: there is no other way for it to
+   * know, because the issue list only ever exists in the content script. */
+  try {
+    chrome.runtime.onMessage.addListener((msg, _sender, respond) => {
+      if (msg?.type !== 'rewrite-buddy:status') return false;
+      respond({
+        ok: true,
+        enabled,
+        attached: !!attached,
+        issues: issues.length,
+        host: location.hostname,
+        /* Labels only, never the dimension vector or the raw signals. The
+         * popup has nothing to do with those, and a smaller reply is a smaller
+         * thing to get wrong. */
+        tone: toneResult?.ready
+          ? toneResult.labels.map((l) => ({ label: l.label, emoji: l.emoji }))
+          : null,
+        goalSummary: goalsApi() ? goalsApi().describe(goals) : '',
+      });
+      return false;
+    });
+  } catch { /* no runtime in tests */ }
+
+  loadPrefs().then((on) => {
+    enabled = on;
+    if (enabled) start();
+  });
+
+  try {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== 'local' || !changes.settings) return;
+      loadPrefs().then((on) => {
+        if (on === enabled) return;
+        enabled = on;
+        if (enabled) start(); else stop();
+      });
+    });
+  } catch { /* no storage events in tests */ }
+
+  window.__rbLiveApi = {
+    buildModel, rangeFromModel, resolveTarget, isCheckable, runCheck, applyFix,
+    scheduleCheck, attach, detach, start, stop, keyOf, loadPrefs,
+    cycleIssue, caretOffset, openCard, closeCard, announce, revealIssue,
+    persistIgnored, addToDictionary,
+    _options: () => checkOptions,
+    _ignored: () => [...ignored],
+    _state: () => ({
+      enabled,
+      attachedTag: attached?.el?.tagName || null,
+      issueCount: issues.length,
+      hasCard: !!card,
+      ignoredCount: ignored.size,
+    }),
+    _setEnabled: (v) => { enabled = v; },
+  };
+})();

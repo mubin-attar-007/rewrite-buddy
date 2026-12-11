@@ -1,0 +1,75 @@
+/* First-run page. One job: get the person to type in the demo box, because
+   that is the only thing that explains the product faster than prose. */
+:root {
+  color-scheme: light dark;
+  --bg: #fbfbfa; --card: #ffffff; --fg: #1a1a1a; --sub: #6b6b6b;
+  --line: rgba(0,0,0,.1); --accent: #18794e; --accent-fg: #fff;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1a1a1a; --card: #232323; --fg: #ececec; --sub: #a9a9a9;
+    --line: rgba(255,255,255,.12); --accent: #30a46c; --accent-fg: #06130c;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--fg);
+  font: 15px/1.6 -apple-system, "Segoe UI", system-ui, sans-serif;
+}
+main { max-width: 680px; margin: 0 auto; padding: 48px 20px 64px; }
+
+header { margin-bottom: 28px; }
+h1 { font-size: 26px; line-height: 1.25; margin: 0 0 8px; }
+.lede { color: var(--sub); margin: 0; font-size: 16px; }
+
+.card {
+  background: var(--card); border: 1px solid var(--line);
+  border-radius: 12px; padding: 20px 22px; margin-bottom: 16px;
+}
+h2 { font-size: 16px; margin: 0 0 10px; display: flex; align-items: center; gap: 10px; }
+.n {
+  flex: none; width: 22px; height: 22px; border-radius: 50%;
+  background: var(--accent); color: var(--accent-fg);
+  font: 600 12px/22px -apple-system, system-ui, sans-serif; text-align: center;
+}
+p { margin: 0 0 12px; }
+.hint { color: var(--sub); font-size: 13px; margin-bottom: 0; }
+
+textarea {
+  width: 100%; font: 15px/1.7 -apple-system, "Segoe UI", system-ui, sans-serif;
+  color: inherit; background: var(--bg);
+  border: 1px solid var(--line); border-radius: 8px;
+  padding: 12px 14px; resize: vertical; margin: 4px 0 12px;
+}
+textarea:focus { outline: 2px solid #3b82f6; outline-offset: 1px; }
+
+.legend { list-style: none; display: flex; flex-wrap: wrap; gap: 16px; padding: 0; margin: 14px 0; font-size: 13px; color: var(--sub); }
+.legend li { display: flex; align-items: center; gap: 6px; }
+/* The product term reads as a quiet gloss, not a second label competing
+   with the plain words in front of it. */
+.legend b { font-weight: 500; opacity: 0.62; font-size: 12px; }
+.legend b::before { content: "("; }
+.legend b::after { content: ")"; }
+.sw { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+
+.privacy {
+  margin: 14px 0 0; padding: 10px 12px; font-size: 13px;
+  border-left: 3px solid var(--accent); background: var(--bg); border-radius: 0 6px 6px 0;
+}
+.keystate { font-size: 13.5px; }
+.keystate.ok { color: var(--accent); }
+.keystate.missing { color: var(--sub); }
+
+button { font: inherit; cursor: pointer; border-radius: 7px; }
+.primary { background: var(--accent); color: var(--accent-fg); border: 0; padding: 8px 16px; font-weight: 600; }
+.primary:hover { filter: brightness(1.08); }
+.link { background: none; border: 0; color: var(--fg); padding: 4px 2px; text-decoration: underline; text-underline-offset: 3px; }
+button:focus-visible { outline: 2px solid #3b82f6; outline-offset: 2px; }
+
+footer { text-align: center; color: var(--sub); font-size: 13.5px; margin-top: 24px; }
+.dot { margin: 0 6px; }
+kbd {
+  font: 12px/1 ui-monospace, Consolas, monospace;
+  background: var(--bg); border: 1px solid var(--line);
+  border-radius: 4px; padding: 2px 5px;
+}

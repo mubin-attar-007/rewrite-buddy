@@ -1,0 +1,624 @@
+"""Rewrite Buddy — system-wide AI rewriting for Windows.
+
+Select text in any application, press the hotkey, accept or reject the rewrite.
+
+Threading:
+  main thread   tkinter mainloop (every widget call happens here)
+  tray thread   pystray icon
+  hotkey thread Win32 message loop (RegisterHotKey is thread-affine)
+  workers       clipboard capture and model streaming
+Worker threads touch the UI only through root.after(0, ...).
+"""
+
+from __future__ import annotations
+
+import ctypes
+import sys
+import threading
+import time
+import tkinter as tk
+import traceback
+from pathlib import Path
+from tkinter import messagebox
+
+import core
+import providers
+import reliability
+import ui
+import winapi
+
+APP_TITLE = "Rewrite Buddy"
+MUTEX_NAME = "Global\\RewriteBuddy_SingleInstance_v1"
+
+COPY_TIMEOUT = 1.0          # how long to wait for Ctrl+C to land
+FOCUS_SETTLE = 0.12         # pause after restoring focus, before pasting
+CLIPBOARD_RESTORE_DELAY = 0.45  # must outlast the target app's paste
+
+
+def already_running() -> bool:
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW.restype = ctypes.c_void_p
+    handle = kernel32.CreateMutexW(None, False, MUTEX_NAME)
+    if not handle:
+        return False
+    return ctypes.get_last_error() == 183  # ERROR_ALREADY_EXISTS
+
+
+class App:
+    def __init__(self):
+        self.cfg = core.load_config()
+        self.theme = ui.Theme.current()
+
+        self.log = reliability.setup_logging(
+            core.config_dir() / "logs", bool(self.cfg.get("verboseLogging")))
+        self.cache = reliability.ResponseCache(
+            max_entries=int(self.cfg.get("cacheEntries") or 200),
+            ttl_seconds=float(self.cfg.get("cacheTtlSeconds") or 3600))
+        self.limiter = reliability.RateLimiter(
+            per_minute=int(self.cfg.get("rateLimitPerMinute") or 12))
+        self.log.info("starting; provider=%s key-source=%s",
+                      self.cfg["provider"], providers.key_source(self.cfg, self.cfg["provider"]))
+
+        self.root = tk.Tk()
+        self.root.withdraw()
+        self.root.title(APP_TITLE)
+
+        self.panel: ui.RewritePanel | None = None
+        self.settings: ui.SettingsWindow | None = None
+
+        self.target_hwnd = 0
+        self.saved_clipboard = None
+        self.original_text = ""
+        self.paused = False
+
+        self._stop_stream = threading.Event()
+        self._busy = threading.Lock()
+
+        self.hotkey_listener = None
+        self.hotkey_thread = None
+        self.tray = None
+
+    # ----------------------------- hotkey -----------------------------------
+
+    def start_hotkey(self) -> tuple[bool, str]:
+        try:
+            hotkey = winapi.Hotkey.parse(self.cfg["hotkey"])
+        except ValueError as e:
+            return False, f"{self.cfg['hotkey']!r} is not a usable hotkey: {e}"
+
+        self.hotkey_listener = winapi.HotkeyListener(hotkey, self.on_hotkey)
+        self.hotkey_thread = threading.Thread(
+            target=self.hotkey_listener.run, name="hotkey", daemon=True)
+        self.hotkey_thread.start()
+
+        if not self.hotkey_listener.wait_until_ready():
+            return False, self.hotkey_listener.error or "Could not register the hotkey."
+        return True, hotkey.label
+
+    def restart_hotkey(self):
+        if self.hotkey_listener:
+            self.hotkey_listener.stop()
+        if self.hotkey_thread:
+            self.hotkey_thread.join(timeout=1.5)
+        return self.start_hotkey()
+
+    def on_hotkey(self):
+        if self.paused:
+            return
+        threading.Thread(target=self._hotkey_work, name="capture", daemon=True).start()
+
+    # --------------------------- selection capture ---------------------------
+
+    def _hotkey_work(self):
+        if not self._busy.acquire(blocking=False):
+            return
+        try:
+            hwnd = winapi.get_foreground_window()
+            saved = winapi.get_clipboard_text()
+            seq_before = winapi.clipboard_sequence()
+
+            # The user is still holding the hotkey's modifiers; a synthetic
+            # Ctrl+C on top of them would read as Ctrl+Alt+C in the target app.
+            winapi.release_modifiers()
+            winapi.send_ctrl("c")
+
+            deadline = time.time() + COPY_TIMEOUT
+            copied = False
+            while time.time() < deadline:
+                if winapi.clipboard_sequence() != seq_before:
+                    copied = True
+                    break
+                time.sleep(0.02)
+
+            if not copied:
+                self.root.after(0, lambda: self._notify(
+                    "Select some text first, then press the hotkey."))
+                return
+
+            time.sleep(0.04)  # let the source app finish publishing formats
+            text = winapi.get_clipboard_text()
+            if not text or not text.strip():
+                self.root.after(0, lambda: self._notify(
+                    "That selection has no text in it."))
+                return
+
+            cap = int(self.cfg.get("maxChars") or 8000)
+            if len(text) > cap:
+                msg = f"That selection is {len(text):,} characters. Select at most {cap:,}."
+                self.root.after(0, lambda: self._notify(msg))
+                return
+
+            self.target_hwnd = hwnd
+            self.saved_clipboard = saved
+            self.original_text = text
+            self.root.after(0, self._open_panel)
+        except Exception:
+            traceback.print_exc()
+            self.root.after(0, lambda: self._notify("Something went wrong capturing the selection."))
+        finally:
+            self._busy.release()
+
+    def _notify(self, message):
+        if self.tray:
+            try:
+                self.tray.notify(message, APP_TITLE)
+                return
+            except Exception:
+                pass
+        messagebox.showinfo(APP_TITLE, message)
+
+    # -------------------------------- panel ----------------------------------
+
+    def _open_panel(self):
+        self._close_panel()
+        provider = providers.get_provider(self.cfg["provider"])
+        label = provider["label"] if provider else self.cfg["provider"]
+
+        self.panel = ui.RewritePanel(
+            self.root, self.theme, core.ACTIONS, label,
+            self.cfg["defaultAction"], self.cfg["customInstruction"],
+            self.original_text,
+            callbacks={
+                "run": self.run_action,
+                "accept": self.accept,
+                "copy": self.copy_only,
+                "retry": self.retry_action,
+                "close": self._close_panel,
+                "auto_replace": bool(self.cfg.get("autoReplace")),
+            },
+        )
+        self.panel.show_near_cursor()
+
+        if self.cfg["defaultAction"] == "custom":
+            self.panel.set_placeholder("Type an instruction and press Enter.")
+        else:
+            self.run_action(self.cfg["defaultAction"], self.cfg["customInstruction"])
+
+    def _close_panel(self):
+        self._stop_stream.set()
+        if self.panel:
+            self.panel.destroy()
+            self.panel = None
+
+    # ------------------------------ streaming --------------------------------
+
+    def retry_action(self, action_id, custom_instruction):
+        """Retry exists to re-roll a result the user did not like, so it must
+        never be served from the cache."""
+        self.run_action(action_id, custom_instruction, use_cache=False)
+
+    def run_action(self, action_id, custom_instruction, use_cache=True):
+        if not self.panel:
+            return
+
+        provider = providers.get_provider(self.cfg["provider"])
+        if not provider:
+            self.panel.set_error(f"Unknown provider {self.cfg['provider']!r}. Fix it in Settings.")
+            return
+
+        problem = provider["validate"](self.cfg)
+        if problem:
+            self.panel.set_error(problem)
+            return
+
+        if custom_instruction:
+            self.cfg["customInstruction"] = custom_instruction
+
+        self._stop_stream.set()          # cancel any previous run
+        self._stop_stream = threading.Event()
+        token = self._stop_stream
+
+        text = self.original_text
+        provider_id = self.cfg["provider"]
+        model = (self.cfg.get(provider_id) or {}).get("model", "")
+        cache_key = self.cache.key(provider_id, model, action_id, custom_instruction, text)
+
+        if use_cache:
+            cached = self.cache.get(cache_key)
+            if cached:
+                self.log.info("cache hit action=%s chars=%d", action_id, len(text))
+                self.panel.set_streaming()
+                self.root.after(0, lambda: self._on_done(token, cached))
+                return
+
+        self.panel.set_streaming()
+        system, user = core.build_prompt(action_id, text, custom_instruction)
+        attempts = max(1, int(self.cfg.get("retryAttempts") or 3))
+
+        def work():
+            started = time.monotonic()
+            collected = []
+            try:
+                # Shape our own traffic rather than discovering the cap via 429s.
+                if not self.limiter.try_acquire():
+                    wait = self.limiter.wait_time()
+                    if wait > 0.4:
+                        self.root.after(0, lambda w=wait: self.panel and self.panel.set_status(
+                            f"Staying under the rate limit\u2026 {w:.0f}s"))
+                    if not self.limiter.acquire(timeout=30.0):
+                        raise reliability.RetryableError(
+                            "Rate limit reached and it has not cleared. Try again shortly.")
+                    if token.is_set():
+                        return
+
+                def announce(attempt, delay, message):
+                    self.root.after(0, lambda: self.panel and self.panel.set_status(
+                        f"{message.split('.')[0]}.\nRetrying in {delay:.0f}s "
+                        f"(attempt {attempt + 1} of {attempts})\u2026"))
+
+                def make_stream():
+                    collected.clear()
+                    return provider["stream"](self.cfg, system, user, token.is_set)
+
+                for chunk in reliability.stream_with_retry(
+                        make_stream, attempts=attempts, on_retry=announce):
+                    if token.is_set():
+                        return
+                    collected.append(chunk)
+                    self.root.after(0, lambda c=chunk: self._on_chunk(token, c))
+
+                if token.is_set():
+                    return
+                raw = "".join(collected)
+                if not raw.strip():
+                    raise reliability.FatalError(
+                        "The model returned nothing. Try again, or switch model.")
+
+                final = core.clean_output(raw, text)
+                self.cache.put(cache_key, final)
+                self.log.info("ok action=%s chars=%d->%d in %.1fs",
+                              action_id, len(text), len(final), time.monotonic() - started)
+                self.root.after(0, lambda: self._on_done(token, final))
+            except Exception as e:
+                message = str(e) or e.__class__.__name__
+                self.log.warning("failed action=%s after %.1fs: %s",
+                                 action_id, time.monotonic() - started, message)
+                self.root.after(0, lambda: self._on_error(token, message))
+
+        threading.Thread(target=work, name="stream", daemon=True).start()
+
+    def _on_chunk(self, token, chunk):
+        if self.panel and not token.is_set():
+            self.panel.append_chunk(chunk)
+
+    def _on_done(self, token, text):
+        if self.panel and not token.is_set():
+            self.panel.set_result(text)
+
+    def _on_error(self, token, message):
+        if self.panel and not token.is_set():
+            self.panel.set_error(message)
+
+    # ------------------------------- replace ---------------------------------
+
+    def accept(self, text):
+        hwnd = self.target_hwnd
+        saved = self.saved_clipboard
+        self._close_panel()
+        threading.Thread(target=self._paste, args=(hwnd, text, saved),
+                         name="paste", daemon=True).start()
+
+    def _paste(self, hwnd, text, saved):
+        """Put the rewrite back where it came from.
+
+        A synthetic Ctrl+V goes wherever Windows focus actually is. Windows can
+        refuse SetForegroundWindow (its foreground lock), and the user may have
+        clicked elsewhere while the panel was open. Pasting blindly would then
+        type into the wrong application, so we verify the target really is
+        focused and otherwise leave the text on the clipboard.
+        """
+        try:
+            if not winapi.set_clipboard_text(text):
+                self.root.after(0, lambda: self._notify("Could not write to the clipboard."))
+                return
+
+            winapi.focus_window(hwnd)
+            time.sleep(FOCUS_SETTLE)
+
+            if winapi.get_foreground_window() != hwnd:
+                where = winapi.window_title(hwnd) or "the original window"
+                self.root.after(0, lambda: self._notify(
+                    f"Could not switch back to {where}. The rewrite is on your "
+                    "clipboard — click where you want it and press Ctrl+V."))
+                return  # leave the rewrite on the clipboard; do not restore
+
+            winapi.release_modifiers()
+            winapi.send_ctrl("v")
+
+            if self.cfg.get("restoreClipboard") and saved is not None:
+                time.sleep(CLIPBOARD_RESTORE_DELAY)
+                winapi.set_clipboard_text(saved)
+        except Exception:
+            traceback.print_exc()
+
+    def copy_only(self, text):
+        winapi.set_clipboard_text(text)
+        self.saved_clipboard = None   # the user asked for it; do not undo it
+
+    # ------------------------------- settings --------------------------------
+
+    def open_settings(self):
+        self.root.after(0, self._open_settings)
+
+    def _open_settings(self):
+        if self.settings:
+            try:
+                self.settings.win.lift()
+                self.settings.win.focus_force()
+                return
+            except Exception:
+                self.settings = None
+
+        self.settings = ui.SettingsWindow(
+            self.root, self.theme, self.cfg,
+            on_save=self._save_settings,
+            on_test=self._test_settings,
+            on_close=self._close_settings,
+        )
+
+    def _close_settings(self):
+        if self.settings:
+            self.settings.destroy()
+            self.settings = None
+
+    def _save_settings(self, new_cfg):
+        old_hotkey = self.cfg["hotkey"]
+        self.cfg = core._merge(self.cfg, new_cfg)
+        core.save_config(self.cfg)
+
+        if self.cfg["hotkey"] != old_hotkey:
+            ok, info = self.restart_hotkey()
+            if not ok:
+                self.cfg["hotkey"] = old_hotkey
+                core.save_config(self.cfg)
+                self.restart_hotkey()
+                return f"Saved, but {info} Reverted to {old_hotkey}.", False
+            return f"Saved. Hotkey is now {info}.", True
+
+        provider = providers.get_provider(self.cfg["provider"])
+        problem = provider["validate"](self.cfg) if provider else "Unknown provider."
+        if problem:
+            return f"Saved, but: {problem}", False
+        return "Saved.", True
+
+    def _test_settings(self, candidate_cfg):
+        cfg = core._merge(self.cfg, candidate_cfg)
+
+        def work():
+            try:
+                provider = providers.get_provider(cfg["provider"])
+                if not provider:
+                    raise RuntimeError("Unknown provider.")
+                problem = provider["validate"](cfg)
+                if problem:
+                    raise RuntimeError(problem)
+
+                system, user = core.build_prompt("fix", "teh cat sat on teh mat.", "")
+                out = []
+                for chunk in provider["stream"](cfg, system, user, lambda: False):
+                    out.append(chunk)
+                    if sum(len(c) for c in out) > 200:
+                        break
+                result = core.clean_output("".join(out), "teh cat sat on teh mat.")
+                if not result.strip():
+                    raise RuntimeError("Connected, but the model returned nothing.")
+                message, ok = f'Works. Test rewrite: "{result.strip()[:60]}"', True
+            except Exception as e:
+                message, ok = str(e) or e.__class__.__name__, False
+
+            self.root.after(0, lambda: self.settings and self.settings.show_test_result(message, ok))
+
+        threading.Thread(target=work, name="test", daemon=True).start()
+
+    # --------------------------------- tray -----------------------------------
+
+    def _tray_image(self):
+        from PIL import Image, ImageDraw
+        icon_path = Path(__file__).resolve().parent.parent / "icons" / "icon128.png"
+        try:
+            return Image.open(icon_path).convert("RGBA")
+        except Exception:
+            img = Image.new("RGBA", (64, 64), (26, 26, 28, 255))
+            d = ImageDraw.Draw(img)
+            for i, w in enumerate((36, 26, 18)):
+                d.rounded_rectangle([14, 16 + i * 12, 14 + w, 22 + i * 12], 3,
+                                    fill=(122, 167, 240, 255) if i == 2 else (255, 255, 255, 255))
+            return img
+
+    def start_tray(self, hotkey_label):
+        import pystray
+
+        def toggle_pause(icon, item):
+            self.paused = not self.paused
+            icon.update_menu()
+
+        menu = pystray.Menu(
+            pystray.MenuItem(f"Rewrite selection  ({hotkey_label})", lambda i, it: self.on_hotkey(),
+                             default=True),
+            pystray.MenuItem("Settings\u2026", lambda i, it: self.open_settings()),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("Paused", toggle_pause, checked=lambda it: self.paused),
+            pystray.MenuItem("Quit", lambda i, it: self.quit()),
+        )
+        self.tray = pystray.Icon("rewrite_buddy", self._tray_image(), APP_TITLE, menu)
+        threading.Thread(target=self.tray.run, name="tray", daemon=True).start()
+
+    # --------------------------------- lifecycle -------------------------------
+
+    def quit(self):
+        try:
+            if self.tray:
+                self.tray.stop()
+        except Exception:
+            pass
+        if self.hotkey_listener:
+            self.hotkey_listener.stop()
+        try:
+            self.log.info("shutting down; cache=%s", self.cache.stats())
+            reliability.shutdown_logging()
+        except Exception:
+            pass
+        self.root.after(0, self.root.quit)
+
+    def run(self):
+        ok, info = self.start_hotkey()
+        self.start_tray(info if ok else self.cfg["hotkey"])
+
+        if not ok:
+            self.root.after(300, lambda: messagebox.showwarning(
+                APP_TITLE,
+                f"{info}\n\nThe app is running in the tray. Open Settings from the tray "
+                "icon and choose a different hotkey."))
+            self.root.after(600, self.open_settings)
+        else:
+            needs_key = providers.get_provider(self.cfg["provider"])
+            problem = needs_key["validate"](self.cfg) if needs_key else "Unknown provider."
+            if problem:
+                self.root.after(400, self.open_settings)
+            else:
+                try:
+                    if self.tray:
+                        self.tray.notify(f"Running. Select text anywhere and press {info}.", APP_TITLE)
+                except Exception:
+                    pass
+
+        self.root.mainloop()
+
+
+def doctor() -> int:
+    """Check every moving part and say exactly what is wrong. Prints no secrets."""
+    import envfile
+
+    ok = True
+
+    def line(label, good, detail=""):
+        nonlocal ok
+        if not good:
+            ok = False
+        print(f"  [{'OK' if good else '--'}] {label}" + (f"  {detail}" if detail else ""))
+
+    print("\nRewrite Buddy — self check\n" + "-" * 48)
+
+    print("\nDependencies")
+    for mod in ("tkinter", "pystray", "PIL"):
+        try:
+            __import__(mod)
+            line(mod, True)
+        except Exception as e:
+            line(mod, False, f"missing: {e}")
+
+    print("\nConfiguration")
+    cfg = core.load_config()
+    path = core.config_path()
+    line("config file", True, str(path) if path.exists() else f"{path} (using defaults)")
+    line("provider", True, cfg["provider"])
+    model = (cfg.get(cfg["provider"]) or {}).get("model", "n/a")
+    line("model", True, model)
+
+    env_path = envfile.found_env_path()
+    line(".env found", env_path is not None, str(env_path) if env_path else "none (not required)")
+
+    key = providers.effective_key(cfg, cfg["provider"]) if cfg["provider"] != "ollama" else "n/a"
+    source = providers.key_source(cfg, cfg["provider"]) if cfg["provider"] != "ollama" else "n/a"
+    if cfg["provider"] != "ollama":
+        line("API key", bool(key), f"{envfile.mask(key)} from {source}")
+    else:
+        line("API key", True, "not needed for Ollama")
+
+    print("\nHotkey")
+    try:
+        hk = winapi.Hotkey.parse(cfg["hotkey"])
+        listener = winapi.HotkeyListener(hk, lambda: None)
+        t = threading.Thread(target=listener.run, daemon=True)
+        t.start()
+        got = listener.wait_until_ready(timeout=2.0)
+        line(f"{hk.label} available", got, "" if got else (listener.error or "in use"))
+        listener.stop()
+        t.join(timeout=1.5)
+    except ValueError as e:
+        line(cfg["hotkey"], False, str(e))
+
+    print("\nClipboard")
+    probe = "rewrite-buddy-self-check"
+    saved = winapi.get_clipboard_text()
+    wrote = winapi.set_clipboard_text(probe)
+    read_back = winapi.get_clipboard_text()
+    line("read/write round trip", wrote and read_back == probe)
+    if saved is not None:
+        winapi.set_clipboard_text(saved)
+
+    print("\nModel (live request)")
+    provider = providers.get_provider(cfg["provider"])
+    if not provider:
+        line("provider known", False, cfg["provider"])
+    else:
+        problem = provider["validate"](cfg)
+        if problem:
+            line("ready", False, problem)
+        else:
+            sample = "teh quick brown fox jumpd over teh lazy dog"
+            try:
+                started = time.monotonic()
+                system, user = core.build_prompt("fix", sample, "")
+                pieces = []
+                for chunk in provider["stream"](cfg, system, user, lambda: False):
+                    pieces.append(chunk)
+                result = core.clean_output("".join(pieces), sample)
+                took = time.monotonic() - started
+                line("live rewrite", bool(result.strip()), f"{took:.1f}s")
+                print(f"\n     in : {sample}")
+                print(f"     out: {result}")
+            except Exception as e:
+                line("live rewrite", False, reliability.redact(str(e))[:200])
+
+    print("\n" + "-" * 48)
+    print("All checks passed." if ok else "Some checks failed — see the [--] lines above.")
+    return 0 if ok else 1
+
+
+def main():
+    winapi.enable_dpi_awareness()
+
+    if "--doctor" in sys.argv or "--check" in sys.argv:
+        # Piped or redirected, Python falls back to the locale encoding, which
+        # on Windows mangles any non-ASCII character in the report. --doctor
+        # output gets pasted into bug reports, so make it survive the trip.
+        for stream in (sys.stdout, sys.stderr):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (AttributeError, ValueError):
+                pass        # already wrapped, or not a real stream
+        return doctor()
+
+    if already_running():
+        root = tk.Tk()
+        root.withdraw()
+        messagebox.showinfo(APP_TITLE, "Rewrite Buddy is already running — look in the system tray.")
+        return 0
+
+    App().run()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

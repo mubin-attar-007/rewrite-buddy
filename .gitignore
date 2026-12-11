@@ -1,0 +1,19 @@
+# Secrets — never commit these.
+.env
+.env.*
+!.env.example
+
+node_modules/
+__pycache__/
+*.pyc
+*.zip
+.DS_Store
+
+# Local app state
+desktop/dist/
+desktop/build/
+*.spec
+*.log
+
+# Where prepare_to_share.py --fix parks credential files.
+_shared_aside/

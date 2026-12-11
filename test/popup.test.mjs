@@ -1,0 +1,272 @@
+/* Toolbar popup tests.
+ *
+ * The per-site toggle is the control people use most, and it fails silently if
+ * it writes the wrong thing: the popup still looks right, the page just never
+ * stops checking. These tests assert what actually lands in storage, and that
+ * pages where no content script can run say so instead of offering a dead switch.
+ */
+import { JSDOM } from 'jsdom';
+import fs from 'node:fs';
+
+const HTML = fs.readFileSync(new URL('../popup/popup.html', import.meta.url), 'utf8');
+
+let pass = 0, fail = 0;
+function check(name, cond, extra = '') {
+  if (cond) { pass++; console.log('  PASS  ' + name); }
+  else { fail++; console.log('  FAIL  ' + name + (extra ? '  <- ' + extra : '')); }
+}
+
+/* Each case needs a fresh module instance, and ES modules are cached by URL.
+   A cache-busting query gives each scenario its own evaluation. */
+let bust = 0;
+
+async function open({ url = 'https://example.com/page', settings = {},
+                      status = { ok: true, enabled: true, attached: true, issues: 3 },
+                      statusThrows = false, shortcut = 'Ctrl+Shift+K' } = {}) {
+  const dom = new JSDOM(HTML, { url: 'chrome-extension://test/popup/popup.html' });
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.HTMLElement = dom.window.HTMLElement;
+
+  const store = { settings: { ...settings } };
+  const opened = [];
+  let closed = false;
+  dom.window.close = () => { closed = true; };
+
+  globalThis.chrome = {
+    storage: {
+      local: {
+        get: async (key) => (key === 'settings' ? { settings: store.settings } : store),
+        set: async (patch) => { Object.assign(store, patch); },
+      },
+    },
+    tabs: {
+      query: async () => ([{ id: 7, url }]),
+      sendMessage: async () => {
+        if (statusThrows) throw new Error('no receiver');
+        return status;
+      },
+      create: (opts) => opened.push(opts.url),
+    },
+    commands: { getAll: async () => ([{ name: 'rewrite-selection', shortcut }]) },
+    runtime: { openOptionsPage: () => opened.push('options') },
+  };
+
+  await import(`../popup/popup.js?v=${++bust}`);
+  await new Promise((r) => setTimeout(r, 25));
+  const $ = (id) => dom.window.document.getElementById(id);
+  return { dom, $, store, opened, isClosed: () => closed };
+}
+
+console.log('\n== an ordinary page ==');
+{
+  const { $, store } = await open({ url: 'https://mail.google.com/mail/u/0' });
+  check('the hostname is shown, not the whole URL',
+    $('host').textContent === 'mail.google.com', $('host').textContent);
+  check('checking is on for a site not in the list', $('site').checked === true);
+  check('the controls are usable', !$('site').disabled && !$('dialect').disabled);
+  check('no unavailable notice is shown', $('unavailable').hidden === true);
+  void store;
+}
+
+console.log('\n== the per-site toggle writes the hostname ==');
+{
+  const { $, store } = await open({ url: 'https://mail.google.com/mail' });
+  $('site').checked = false;
+  $('site').dispatchEvent(new globalThis.window.Event('change'));
+  await new Promise((r) => setTimeout(r, 20));
+  check('switching off adds the hostname',
+    (store.settings.liveDisabledSites || []).includes('mail.google.com'),
+    JSON.stringify(store.settings.liveDisabledSites));
+  check('and only the hostname, no path',
+    (store.settings.liveDisabledSites || []).every((h) => !h.includes('/')),
+    JSON.stringify(store.settings.liveDisabledSites));
+
+  $('site').checked = true;
+  $('site').dispatchEvent(new globalThis.window.Event('change'));
+  await new Promise((r) => setTimeout(r, 20));
+  check('switching back on removes it',
+    !(store.settings.liveDisabledSites || []).includes('mail.google.com'),
+    JSON.stringify(store.settings.liveDisabledSites));
+}
+{
+  const { $ } = await open({
+    url: 'https://reddit.com/r/x',
+    settings: { liveDisabledSites: ['reddit.com', 'other.test'] },
+  });
+  check('an already-disabled site shows as off', $('site').checked === false);
+}
+{
+  const { $, store } = await open({
+    url: 'https://a.test/',
+    settings: { liveDisabledSites: ['b.test', 'c.test'] },
+  });
+  $('site').checked = false;
+  $('site').dispatchEvent(new globalThis.window.Event('change'));
+  await new Promise((r) => setTimeout(r, 20));
+  check('other sites in the list are preserved',
+    ['a.test', 'b.test', 'c.test'].every((h) => store.settings.liveDisabledSites.includes(h)),
+    JSON.stringify(store.settings.liveDisabledSites));
+}
+
+console.log('\n== the global switch ==');
+{
+  const { $, store } = await open({ settings: { liveCheck: true } });
+  check('it reflects the saved value', $('global').checked === true);
+  $('global').checked = false;
+  $('global').dispatchEvent(new globalThis.window.Event('change'));
+  await new Promise((r) => setTimeout(r, 20));
+  check('turning it off is saved', store.settings.liveCheck === false);
+  check('the per-site switch becomes inapplicable', $('site').disabled === true);
+  check('and so does the dialect', $('dialect').disabled === true);
+}
+{
+  const { $ } = await open({ settings: { liveCheck: false } });
+  check('starting with it off greys out the per-site switch', $('site').disabled === true);
+}
+
+console.log('\n== dialect ==');
+{
+  const { $, store } = await open({ settings: { dialect: 'gb' } });
+  check('the saved dialect is selected', $('dialect').value === 'gb');
+  $('dialect').value = 'au';
+  $('dialect').dispatchEvent(new globalThis.window.Event('change'));
+  await new Promise((r) => setTimeout(r, 20));
+  check('changing it saves immediately', store.settings.dialect === 'au',
+    store.settings.dialect);
+  check('all four variants are offered', $('dialect').options.length === 4);
+}
+
+console.log('\n== pages where no extension may run ==');
+for (const url of [
+  'chrome://settings/',
+  'chrome-extension://abc/page.html',
+  'about:blank',
+  'https://chromewebstore.google.com/detail/x',
+  'view-source:https://example.com',
+  'devtools://devtools/bundled/x.html',
+]) {
+  const { $ } = await open({ url, statusThrows: true });
+  const label = url.slice(0, 34);
+  check(`${label} explains itself instead of offering a dead switch`,
+    $('unavailable').hidden === false && $('site').disabled === true,
+    `notice=${!$('unavailable').hidden} siteDisabled=${$('site').disabled}`);
+  check(`${label} still lets the global switch be used`,
+    $('global').disabled === false);
+}
+{
+  const { $ } = await open({ url: 'chrome://settings/', statusThrows: true });
+  check('the notice says why, in plain words',
+    /do not let extensions run on this page/.test($('unavailable').textContent),
+    $('unavailable').textContent);
+}
+
+console.log('\n== the live count comes from the page ==');
+{
+  const { $ } = await open({ status: { ok: true, enabled: true, attached: true, issues: 3 } });
+  check('a count is shown', $('count').hidden === false);
+  check('it reads naturally', $('count').textContent === '3 suggestions',
+    $('count').textContent);
+  check('and is styled as needing attention', $('count').classList.contains('has'));
+}
+{
+  const { $ } = await open({ status: { ok: true, enabled: true, attached: true, issues: 1 } });
+  check('one suggestion is singular', $('count').textContent === '1 suggestion',
+    $('count').textContent);
+}
+{
+  const { $ } = await open({ status: { ok: true, enabled: true, attached: true, issues: 0 } });
+  check('a clean field says so', $('count').textContent === 'no suggestions');
+  check('and is styled as clean', $('count').classList.contains('clean'));
+}
+{
+  const { $ } = await open({ status: { ok: true, enabled: true, attached: false, issues: 0 } });
+  check('with no field focused it says so', $('count').textContent === 'no text field',
+    $('count').textContent);
+}
+{
+  const { $ } = await open({ status: { ok: true, enabled: false, attached: false, issues: 0 } });
+  check('a disabled page reports being off', $('count').textContent === 'off here',
+    $('count').textContent);
+}
+{
+  // The commonest confusing case: the extension was reloaded, so the already-open
+  // page has no content script. Telling the user to reload beats showing nothing.
+  const { $ } = await open({ statusThrows: true, url: 'https://example.com/' });
+  check('a page with no content script says to reload it',
+    $('count').textContent === 'reload the page', $('count').textContent);
+}
+
+console.log('\n== the tone row ==');
+{
+  const { $ } = await open({ status: { ok: true, enabled: true, attached: true, issues: 2,
+    tone: [{ label: 'Friendly', emoji: '\u{1F60A}' }, { label: 'Casual', emoji: '\u{1F44B}' }] } });
+  check('the tone row appears when there is a reading', $('tone').hidden === false);
+  check('each label gets a chip', $('tone').querySelectorAll('.chip').length === 2);
+  check('the labels are shown', /Friendly/.test($('tone').textContent)
+    && /Casual/.test($('tone').textContent), $('tone').textContent);
+  check('it is introduced in plain words', /Reads as/.test($('tone').textContent));
+}
+{
+  const { $ } = await open({ status: { ok: true, enabled: true, attached: true, issues: 0,
+    tone: null } });
+  check('no reading means no tone row', $('tone').hidden === true);
+}
+{
+  const { $ } = await open({ status: { ok: true, enabled: true, attached: true, issues: 0,
+    tone: null, goalSummary: 'Formal \u00B7 Business' } });
+  check('goals alone are enough to show the row', $('tone').hidden === false);
+  check('the goal summary is shown', /Formal/.test($('tone').textContent),
+    $('tone').textContent);
+  check('it is marked up as a goal, not a tone',
+    $('tone').querySelectorAll('.goalchip').length === 1
+    && $('tone').querySelectorAll('.chip').length === 0);
+}
+{
+  const { $ } = await open({ status: { ok: true, enabled: true, attached: true, issues: 0,
+    tone: null, goalSummary: 'No goals set' } });
+  check('"No goals set" is not worth a chip', $('tone').hidden === true,
+    $('tone').textContent);
+}
+{
+  const { $ } = await open({ statusThrows: true });
+  check('a page with no content script shows no tone row', $('tone').hidden === true);
+}
+
+console.log('\n== hotkey and navigation ==');
+{
+  const { $ } = await open({ shortcut: 'Alt+Shift+9' });
+  check('the real hotkey is shown, not a hard-coded one',
+    $('hotkey').textContent === 'Alt+Shift+9', $('hotkey').textContent);
+}
+{
+  const { $ } = await open({ shortcut: '' });
+  check('an unassigned hotkey is reported honestly',
+    $('hotkey').textContent === 'not set', $('hotkey').textContent);
+}
+{
+  const { $, opened, isClosed } = await open();
+  $('options').click();
+  check('All settings opens the options page', opened.includes('options'));
+  check('and closes the popup', isClosed() === true);
+}
+{
+  const { $, opened } = await open();
+  $('shortcuts').click();
+  check('the hotkey row opens Chrome\'s shortcuts page',
+    opened.includes('chrome://extensions/shortcuts'), JSON.stringify(opened));
+}
+
+console.log('\n== what the popup does NOT do ==');
+{
+  const src = fs.readFileSync(new URL('../popup/popup.js', import.meta.url), 'utf8');
+  check('it never reads or displays the API key',
+    !/apiKey/.test(src), 'apiKey appears in popup.js');
+  check('it builds no HTML from strings',
+    !/innerHTML|insertAdjacentHTML/.test(src));
+  check('it needs no standing tabs permission beyond activeTab',
+    !/chrome\.tabs\.(?!query|sendMessage|create)/.test(src));
+}
+
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);

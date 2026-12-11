@@ -1,0 +1,532 @@
+/* Live proofreading tests: the offset model, target selection, and applying a fix.
+ *
+ * The invariant that matters most is in the "offset fidelity" block. If the
+ * text we check and the DOM offsets we position by ever disagree, underlines
+ * land under the wrong words — the single most visible way a tool like this
+ * can look broken. jsdom cannot measure layout, but it CAN resolve Ranges, so
+ * that invariant is fully testable here even though the pixels are not.
+ */
+import { JSDOM } from 'jsdom';
+import fs from 'node:fs';
+
+const RULES = fs.readFileSync(new URL('../content/rules.js', import.meta.url), 'utf8');
+const CHECKER = fs.readFileSync(new URL('../content/checker.js', import.meta.url), 'utf8');
+const UNDERLINE = fs.readFileSync(new URL('../content/underline.js', import.meta.url), 'utf8');
+const LIVE = fs.readFileSync(new URL('../content/live.js', import.meta.url), 'utf8');
+
+const tick = (n = 10) => new Promise((r) => setTimeout(r, n));
+
+let pass = 0, fail = 0;
+function check(name, cond, extra = '') {
+  if (cond) { pass++; console.log('  PASS  ' + name); }
+  else { fail++; console.log('  FAIL  ' + name + (extra ? '  <- ' + extra : '')); }
+}
+
+function boot(bodyHtml, { settings = {} } = {}) {
+  const dom = new JSDOM(`<!DOCTYPE html><body>${bodyHtml}</body>`, {
+    runScripts: 'outside-only', pretendToBeVisual: true, url: 'https://example.test/',
+  });
+  const { window } = dom;
+
+  const shadows = [];
+  const realAttach = window.Element.prototype.attachShadow;
+  window.Element.prototype.attachShadow = function (init) {
+    const s = realAttach.call(this, { ...init, mode: 'open' });
+    shadows.push(s);
+    return s;
+  };
+
+  const changeListeners = [];
+  const store = { settings: { ...settings } };
+  window.chrome = {
+    storage: {
+      local: {
+        get: (_k) => Promise.resolve({ settings: store.settings }),
+        set: (patch) => { Object.assign(store, patch); return Promise.resolve(); },
+      },
+      onChanged: { addListener: (f) => changeListeners.push(f) },
+    },
+  };
+
+  window.eval(RULES);
+  window.eval(CHECKER);
+  window.eval(UNDERLINE);
+  window.eval(LIVE);
+  return { dom, window, shadows, changeListeners, store };
+}
+
+console.log('\n== offset fidelity: checked text maps back to the right DOM range ==');
+{
+  // Nested blocks, inline tags, and a text node split across elements: all the
+  // shapes that make innerText offsets disagree with text-node offsets.
+  const html = `<div id="ed" contenteditable>
+      <p>teh cat sat</p>
+      <p>i think its <b>fine</b> adn good</p>
+      <div><span>She recieved</span> a letter</div>
+    </div>`;
+  const { window } = boot(html);
+  const api = window.__rbLiveApi;
+  const ed = window.document.getElementById('ed');
+
+  const model = api.buildModel(ed);
+  const issues = window.__rbChecker.check(model.text);
+
+  check('model found text', model.text.includes('teh cat sat'), JSON.stringify(model.text));
+  check('indentation between blocks is not treated as text',
+    !/\n\s+\S/.test(model.text) && !/^\s/.test(model.text), JSON.stringify(model.text));
+  // With the style layer loaded, "good" is also flagged as vague. "i think"
+  // is not: the pronoun rule claims the "i" first and a span may only be
+  // claimed once, so the correctness issue wins — which is the right outcome.
+  check('the exact expected set is flagged',
+    issues.map((i) => i.text).join(',') === 'teh,i,adn,good,recieved',
+    issues.map((i) => i.text).join(','));
+  check('the correctness rule wins the span over the hedge rule',
+    issues.find((i) => i.text === 'i')?.rule === 'grammar' &&
+    !issues.some((i) => i.rule === 'hedge'),
+    JSON.stringify(issues.map((i) => i.rule)));
+  // "its" is NOT in that list on purpose: "its colour" is correct English, so a
+  // checker that always demands "it's" would be wrong more often than right.
+  check('ambiguous "its" is deliberately left alone',
+    !issues.some((i) => i.text === 'its'));
+
+  // THE invariant.
+  let mismatches = [];
+  for (const issue of issues) {
+    const range = api.rangeFromModel(model.map, issue.start, issue.end);
+    const got = range ? range.toString() : '(null)';
+    if (got !== issue.text) mismatches.push(`${JSON.stringify(issue.text)} -> ${JSON.stringify(got)}`);
+  }
+  check('every issue resolves to a range holding exactly its own text',
+    mismatches.length === 0, mismatches.join('; '));
+
+  // Blocks must not glue together, or "sat" + "i" reads as one sentence and
+  // the capitalisation rule fires on the wrong character.
+  check('block boundaries become newlines, not concatenation',
+    /sat\n/.test(model.text) && !/satiothink|sati/.test(model.text),
+    JSON.stringify(model.text));
+
+  // Inline tags must NOT introduce a newline.
+  check('inline tags do not split a sentence',
+    /its fine adn good/.test(model.text.replace(/\n/g, '\n')),
+    JSON.stringify(model.text));
+
+  const spans = issues.filter((i) => i.text === 'recieved');
+  check('issue inside a nested span still resolves', spans.length === 1 &&
+    api.rangeFromModel(model.map, spans[0].start, spans[0].end)?.toString() === 'recieved');
+}
+
+console.log('\n== offset model: plain fields ==');
+{
+  const { window } = boot('<textarea id="t">teh dog</textarea><input id="i" value="adn then">');
+  const api = window.__rbLiveApi;
+  const ta = window.document.getElementById('t');
+  const inp = window.document.getElementById('i');
+
+  check('textarea model is the raw value', api.buildModel(ta).text === 'teh dog');
+  check('textarea model has no node map (offsets are 1:1)', api.buildModel(ta).map === null);
+  check('input model is the raw value', api.buildModel(inp).text === 'adn then');
+}
+
+console.log('\n== target selection ==');
+{
+  const { window } = boot(`
+    <textarea id="ta"></textarea>
+    <textarea id="ro" readonly></textarea>
+    <textarea id="dis" disabled></textarea>
+    <input id="text" type="text">
+    <input id="pw" type="password">
+    <input id="num" type="number">
+    <input id="chk" type="checkbox">
+    <div id="ce" contenteditable></div>
+    <div id="optout" contenteditable data-gramm="false"></div>
+    <div data-gramm_editor="false"><div id="optout2" contenteditable></div></div>
+    <div id="code" contenteditable class="cm-content"></div>
+    <div class="monaco-editor"><div id="code2" contenteditable></div></div>
+    <div id="nospell" contenteditable spellcheck="false"></div>
+    <div id="outer" contenteditable><p id="inner">x</p></div>
+    <div id="plain"></div>`);
+  const api = window.__rbLiveApi;
+  const $ = (id) => window.document.getElementById(id);
+
+  check('textarea is checkable', !!api.resolveTarget($('ta')));
+  check('readonly textarea is not', !api.resolveTarget($('ro')));
+  check('disabled textarea is not', !api.resolveTarget($('dis')));
+  check('text input is checkable', !!api.resolveTarget($('text')));
+  check('password input is NEVER checked', !api.resolveTarget($('pw')));
+  check('number input is not', !api.resolveTarget($('num')));
+  check('checkbox is not', !api.resolveTarget($('chk')));
+  check('contenteditable is checkable', !!api.resolveTarget($('ce')));
+  check('data-gramm="false" opts the field out', !api.resolveTarget($('optout')));
+  check('an ancestor opt-out is honoured', !api.resolveTarget($('optout2')));
+  check('code editor class is skipped', !api.resolveTarget($('code')));
+  check('nested code editor is skipped', !api.resolveTarget($('code2')));
+  check('spellcheck=false is honoured', !api.resolveTarget($('nospell')));
+  check('non-editable div is not a target', !api.resolveTarget($('plain')));
+  check('null target is handled', !api.resolveTarget(null));
+
+  // Focus can land on an inner node; we must watch the outermost editable so
+  // the whole paragraph is checked, not one fragment of it.
+  const t = api.resolveTarget($('inner'));
+  check('inner editable node resolves to the editable host',
+    t && t.el.id === 'outer', t ? t.el.id : 'null');
+  check('field kind is reported', api.resolveTarget($('ta')).kind === 'field');
+  check('rich kind is reported', api.resolveTarget($('ce')).kind === 'rich');
+}
+
+console.log('\n== disabled by settings ==');
+{
+  const a = boot('<textarea id="t">teh</textarea>', { settings: { liveCheck: false } });
+  await tick();
+  check('liveCheck:false leaves the engine off', a.window.__rbLiveApi._state().enabled === false);
+
+  const b = boot('<textarea id="t">teh</textarea>',
+    { settings: { liveDisabledSites: ['example.test'] } });
+  await tick();
+  check('per-site disable matches the hostname', b.window.__rbLiveApi._state().enabled === false);
+
+  const c = boot('<textarea id="t">teh</textarea>',
+    { settings: { liveDisabledSites: ['other.test'] } });
+  await tick();
+  check('a different site stays enabled', c.window.__rbLiveApi._state().enabled === true);
+
+  const d = boot('<textarea id="t">teh</textarea>');
+  await tick();
+  check('enabled by default', d.window.__rbLiveApi._state().enabled === true);
+}
+
+console.log('\n== check cycle and drawing ==');
+{
+  const { window } = boot('<textarea id="t">teh cat recieved adn sat</textarea>');
+  const api = window.__rbLiveApi;
+  const ta = window.document.getElementById('t');
+  await tick();
+
+  api.attach({ kind: 'field', el: ta });
+  api.runCheck();
+  const st = api._state();
+  check('attaching and checking finds issues', st.issueCount >= 3, 'got ' + st.issueCount);
+  check('attached element is tracked', st.attachedTag === 'TEXTAREA');
+  check('overlay host was created', window.__rbUnderline._state().hasHost === true);
+
+  ta.value = 'All correct words here.';
+  api.runCheck();
+  check('clean text clears the issues', api._state().issueCount === 0,
+    JSON.stringify(window.__rbChecker.check(ta.value).map((i) => i.text)));
+
+  ta.value = 'x';
+  api.runCheck();
+  check('text under the minimum length is skipped', api._state().issueCount === 0);
+
+  api.detach();
+  check('detaching clears state', api._state().attachedTag === null);
+  check('detaching clears the marks', window.__rbUnderline._state().markCount === 0);
+}
+
+console.log('\n== applying a fix ==');
+{
+  const { window } = boot('<textarea id="t">teh cat sat</textarea>');
+  const api = window.__rbLiveApi;
+  const ta = window.document.getElementById('t');
+  await tick();
+
+  let inputEvents = 0;
+  ta.addEventListener('input', () => inputEvents++);
+
+  api.attach({ kind: 'field', el: ta });
+  api.runCheck();
+  const issue = window.__rbChecker.check(ta.value)[0];
+  api.applyFix(issue, 'the');
+
+  // jsdom has no execCommand, so this exercises the native-setter fallback.
+  check('field fix is applied', ta.value === 'the cat sat', JSON.stringify(ta.value));
+  check('an input event fired so frameworks notice', inputEvents >= 1, 'got ' + inputEvents);
+}
+{
+  const { window } = boot('<div id="ed" contenteditable><p>teh cat sat</p></div>');
+  const api = window.__rbLiveApi;
+  const ed = window.document.getElementById('ed');
+  await tick();
+
+  api.attach({ kind: 'rich', el: ed });
+  api.runCheck();
+  const model = api.buildModel(ed);
+  const issue = window.__rbChecker.check(model.text).find((i) => i.text === 'teh');
+  api.applyFix(issue, 'the');
+  check('contenteditable fix is applied', ed.textContent.includes('the cat sat'),
+    JSON.stringify(ed.textContent));
+  check('the page structure survives the edit', ed.querySelector('p') !== null);
+}
+
+console.log('\n== ignoring a suggestion ==');
+{
+  const { window } = boot('<textarea id="t">teh cat and teh dog</textarea>');
+  const api = window.__rbLiveApi;
+  const ta = window.document.getElementById('t');
+  await tick();
+  api.attach({ kind: 'field', el: ta });
+  api.runCheck();
+  const before = api._state().issueCount;
+  const issue = window.__rbChecker.check(ta.value)[0];
+  check('the same word twice is flagged twice', before >= 2, 'got ' + before);
+  check('the ignore key is type+text, so both copies share it',
+    api.keyOf(issue) === 'spelling:teh', api.keyOf(issue));
+}
+
+console.log('\n== settings reach the checker ==');
+{
+  const a = boot('<textarea id="t"></textarea>', {
+    settings: { dialect: 'gb', dictionary: ['Sevina'], disabledRules: ['filler'] },
+  });
+  await tick();
+  const opts = a.window.__rbLiveApi._options();
+  check('dialect is passed through', opts.dialect === 'gb', opts.dialect);
+  check('dictionary is passed through', opts.dictionary.includes('Sevina'));
+  check('disabled rules are passed through', opts.disabledRules.includes('filler'));
+  check('style suggestions default to on', opts.style === true);
+
+  const ta = a.window.document.getElementById('t');
+  ta.value = 'Sevina basically likes the color red.';
+  a.window.__rbLiveApi.attach({ kind: 'field', el: ta });
+  a.window.__rbLiveApi.runCheck();
+  const found = a.window.__rbChecker.check(ta.value, opts);
+  check('the dialect rule actually fires through the driver',
+    found.some((i) => i.rule === 'dialect'), JSON.stringify(found.map((i) => i.rule)));
+  check('the disabled filler rule does not fire',
+    !found.some((i) => i.rule === 'filler'), JSON.stringify(found.map((i) => i.rule)));
+  check('the dictionary word is not flagged',
+    !found.some((i) => i.text === 'Sevina'));
+}
+{
+  const b = boot('<textarea id="t"></textarea>', { settings: { styleSuggestions: false } });
+  await tick();
+  check('style suggestions can be switched off',
+    b.window.__rbLiveApi._options().style === false);
+}
+
+console.log('\n== dismissals are remembered across sessions ==');
+{
+  const a = boot('<textarea id="t">teh cat</textarea>',
+    { settings: { ignoredIssues: ['spelling:teh'] } });
+  await tick();
+  const ta = a.window.document.getElementById('t');
+  a.window.__rbLiveApi.attach({ kind: 'field', el: ta });
+  a.window.__rbLiveApi.runCheck();
+  check('a previously dismissed suggestion does not come back',
+    a.window.__rbLiveApi._state().issueCount === 0,
+    'got ' + a.window.__rbLiveApi._state().issueCount);
+  check('the dismissed list was loaded',
+    a.window.__rbLiveApi._ignored().includes('spelling:teh'));
+}
+{
+  const a = boot('<textarea id="t">teh cat</textarea>');
+  await tick();
+  await a.window.__rbLiveApi.persistIgnored();
+  check('persisting writes to storage, not just memory',
+    Array.isArray(a.store.settings.ignoredIssues),
+    JSON.stringify(a.store.settings.ignoredIssues));
+}
+
+console.log('\n== the ignore key is the rule, not the category ==');
+{
+  const a = boot('<textarea id="t"></textarea>');
+  await tick();
+  const K = a.window.__rbLiveApi.keyOf;
+  check('a dialect dismissal is scoped to the dialect rule',
+    K({ rule: 'dialect', type: 'correctness', text: 'color' }) === 'dialect:color');
+  check('a filler dismissal is scoped to the filler rule',
+    K({ rule: 'filler', type: 'clarity', text: ' basically' }) === 'filler:basically');
+  check('silencing one word does not silence a whole category',
+    K({ rule: 'spelling', type: 'spelling', text: 'teh' }) !==
+    K({ rule: 'spelling', type: 'spelling', text: 'adn' }));
+  check('the key is case-insensitive',
+    K({ rule: 'spelling', text: 'TEH' }) === K({ rule: 'spelling', text: 'teh' }));
+}
+
+console.log('\n== adding a word to the personal dictionary ==');
+{
+  const a = boot('<textarea id="t">Sevina ships teh code</textarea>');
+  await tick();
+  await a.window.__rbLiveApi.addToDictionary('Sevina');
+  check('the word is written to storage',
+    (a.store.settings.dictionary || []).includes('Sevina'),
+    JSON.stringify(a.store.settings.dictionary));
+  check('and is live for the next check immediately',
+    a.window.__rbLiveApi._options().dictionary.includes('Sevina'));
+
+  await a.window.__rbLiveApi.addToDictionary('sevina');
+  check('adding the same word twice does not duplicate it',
+    a.store.settings.dictionary.filter((x) => x.toLowerCase() === 'sevina').length === 1,
+    JSON.stringify(a.store.settings.dictionary));
+}
+
+console.log('\n== keyboard access (WCAG 2.1.1 is Level A) ==');
+{
+  const a = boot('<textarea id="t">teh cat sat on teh mat and it was recieved</textarea>');
+  await tick();
+  const api = a.window.__rbLiveApi;
+  const ta = a.window.document.getElementById('t');
+  api.attach({ kind: 'field', el: ta });
+  api.runCheck();
+  const total = api._state().issueCount;
+  check('there are several suggestions to walk through', total >= 3, 'got ' + total);
+
+  // Without this, a squiggle is reachable only by clicking pixels — the
+  // overlay is pointer-events:none and has nothing to tab to.
+  ta.setSelectionRange(0, 0);
+  check('Ctrl+. opens the first suggestion', api.cycleIssue(1) === true);
+  check('and a card is showing', api._state().hasCard === true);
+
+  const firstStart = a.window.document.querySelector('[data-rb-card]') !== null;
+  check('the card is in the document', firstStart);
+
+  // Walking forward must land on a different suggestion each time.
+  const seen = new Set();
+  for (let i = 0; i < total; i++) {
+    api.cycleIssue(1);
+    const el = a.window.document.querySelector('[data-rb-card]');
+    seen.add(el.shadowRoot.querySelector('.msg').textContent +
+      '|' + el.shadowRoot.querySelector('.row').textContent);
+  }
+  check('walking forward visits more than one suggestion', seen.size > 1,
+    'visited ' + seen.size);
+
+  check('Ctrl+, walks backwards too', api.cycleIssue(-1) === true);
+  api.closeCard();
+  check('closing leaves no card', api._state().hasCard === false);
+}
+{
+  const a = boot('<textarea id="t">All correct words here.</textarea>');
+  await tick();
+  const api = a.window.__rbLiveApi;
+  const ta = a.window.document.getElementById('t');
+  api.attach({ kind: 'field', el: ta });
+  api.runCheck();
+  check('cycling in a clean field opens nothing', api.cycleIssue(1) === false);
+  check('and no card appears', api._state().hasCard === false);
+}
+
+console.log('\n== the card is operable without a mouse ==');
+{
+  const a = boot('<textarea id="t">teh cat</textarea>');
+  await tick();
+  const api = a.window.__rbLiveApi;
+  const ta = a.window.document.getElementById('t');
+  api.attach({ kind: 'field', el: ta });
+  api.runCheck();
+  api.cycleIssue(1);
+
+  const host = a.window.document.querySelector('[data-rb-card]');
+  const shadow = host.shadowRoot;
+  const dialog = shadow.querySelector('[role="dialog"]');
+  check('the card is a dialog', dialog !== null);
+  check('it has an accessible name',
+    dialog.getAttribute('aria-label') === 'Writing suggestion');
+  check('its description points at the message',
+    dialog.getAttribute('aria-describedby') === shadow.querySelector('.msg').id);
+
+  const buttons = [...shadow.querySelectorAll('button')];
+  check('every action is a real button, not a clickable div',
+    buttons.length >= 2 && buttons.every((b) => b.tagName === 'BUTTON'),
+    buttons.map((b) => b.tagName).join(','));
+  check('the suggestion itself is one of them',
+    buttons.some((b) => b.textContent === 'the'),
+    buttons.map((b) => b.textContent).join('|'));
+  check('the keyboard hint is shown',
+    /Tab.*Enter.*Esc/s.test(shadow.querySelector('.hint').textContent),
+    shadow.querySelector('.hint').textContent);
+
+  // Activating by keyboard must do the same thing a click does.
+  buttons.find((b) => b.textContent === 'the').click();
+  check('activating the suggestion applies it', ta.value === 'the cat',
+    JSON.stringify(ta.value));
+}
+
+console.log('\n== screen-reader announcements ==');
+{
+  const a = boot('<textarea id="t">teh cat sat</textarea>');
+  await tick();
+  const api = a.window.__rbLiveApi;
+  const ta = a.window.document.getElementById('t');
+  api.attach({ kind: 'field', el: ta });
+  api.runCheck();
+  await tick(60);
+
+  const live = a.window.document.querySelector('[data-rb-announce]');
+  check('a live region exists', live !== null);
+  check('it is polite, not assertive', live.getAttribute('aria-live') === 'polite');
+  check('it has a status role', live.getAttribute('role') === 'status');
+  // display:none or visibility:hidden would drop it from the accessibility
+  // tree and nothing would ever be announced, so check it is clipped instead.
+  check('it is clipped out of sight, not removed from the a11y tree',
+    /clip-path:\s*inset\(50%\)/.test(live.getAttribute('style')) &&
+    !/display:\s*none/.test(live.getAttribute('style')) &&
+    !/visibility:\s*hidden/.test(live.getAttribute('style')),
+    live.getAttribute('style'));
+  check('the suggestion count is announced',
+    /suggestion/i.test(live.textContent), JSON.stringify(live.textContent));
+
+  api.announce('test message');
+  await tick(60);
+  check('announcing replaces the previous message',
+    live.textContent === 'test message', JSON.stringify(live.textContent));
+
+  api.stop();
+  check('stop() removes the live region',
+    a.window.document.querySelector('[data-rb-announce]') === null);
+}
+
+console.log('\n== the decorative overlay is hidden from assistive tech ==');
+{
+  const a = boot('<textarea id="t">teh cat</textarea>');
+  await tick();
+  const api = a.window.__rbLiveApi;
+  api.attach({ kind: 'field', el: a.window.document.getElementById('t') });
+  api.runCheck();
+  const overlay = a.window.document.querySelector('[data-rb-underlines]');
+  check('the squiggle layer is aria-hidden',
+    overlay && overlay.getAttribute('aria-hidden') === 'true');
+}
+
+console.log('\n== caret position drives which suggestion opens first ==')
+{
+  const a = boot('<textarea id="t">teh cat sat on teh mat</textarea>');
+  await tick();
+  const api = a.window.__rbLiveApi;
+  const ta = a.window.document.getElementById('t');
+  api.attach({ kind: 'field', el: ta });
+  api.runCheck();
+
+  check('the caret offset is read from the field', api.caretOffset() === 0,
+    '' + api.caretOffset());
+  ta.setSelectionRange(10, 10);
+  check('and follows the selection', api.caretOffset() === 10, '' + api.caretOffset());
+
+  // From the middle of the text, forward should reach the LATER "teh".
+  api.cycleIssue(1);
+  const shown = a.window.document.querySelector('[data-rb-card]')
+    .shadowRoot.querySelector('.msg').textContent;
+  check('cycling forward from mid-text finds a suggestion after the caret',
+    shown.length > 0, shown);
+}
+
+console.log('\n== teardown leaves no trace ==');
+{
+  const { window } = boot('<textarea id="t">teh cat sat</textarea>');
+  const api = window.__rbLiveApi;
+  const ta = window.document.getElementById('t');
+  await tick();
+  api.attach({ kind: 'field', el: ta });
+  api.runCheck();
+  check('overlay is in the document while active',
+    window.document.querySelector('[data-rb-underlines]') !== null);
+  api.stop();
+  check('stop() removes the overlay host',
+    window.document.querySelector('[data-rb-underlines]') === null);
+  check('stop() removes the measuring mirror',
+    window.document.querySelector('[data-rb-mirror]') === null);
+  check('no suggestion card is left behind',
+    window.document.querySelector('[data-rb-card]') === null);
+}
+
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);

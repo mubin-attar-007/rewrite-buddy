@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Rewrite Buddy</title>
+  <link rel="stylesheet" href="welcome.css" />
+</head>
+<body>
+<main>
+  <header>
+    <h1>Rewrite Buddy is installed</h1>
+    <p class="lede">
+      Two tools in one. The first needs no setup and no account — it is already running.
+    </p>
+  </header>
+
+  <section class="card">
+    <h2><span class="n">1</span> Underlines, free and offline</h2>
+    <p>
+      Type in the box below. Mistakes get underlined as you go. Click a squiggle — or
+      press <kbd>Ctrl</kbd>+<kbd>.</kbd> — for the fix.
+    </p>
+
+    <textarea id="demo" rows="5" spellcheck="false">teh team recieved the report on tuesday. In order to utilize it, basically we should seperate the data adn analyze it. The summary was written by Dana. It was very good.</textarea>
+
+    <p class="hint">
+      The circle in the corner of the box shows how many suggestions are waiting.
+      Click it for your writing score and statistics.
+    </p>
+
+    <!-- Both names on purpose. The plain words say what the colour means on
+         first read; the term in brackets is what the score panel and the
+         settings page call it, so the vocabulary is learned here once. -->
+    <ul class="legend">
+      <li><i class="sw" style="background:#e5484d"></i> Mistakes <b>Correctness</b></li>
+      <li><i class="sw" style="background:#3b82f6"></i> Hard to read <b>Clarity</b></li>
+      <li><i class="sw" style="background:#30a46c"></i> Bland <b>Engagement</b></li>
+      <li><i class="sw" style="background:#8e4ec6"></i> Wrong register <b>Delivery</b></li>
+    </ul>
+
+    <p class="privacy">
+      <strong>This runs entirely on your device.</strong> No network request is made,
+      no account is needed, and nothing you type is uploaded. It works on a plane.
+    </p>
+  </section>
+
+  <section class="card">
+    <h2><span class="n">2</span> Rewriting, when you ask for it</h2>
+    <p>
+      Select text anywhere and press <kbd id="hotkey">Ctrl</kbd> to rewrite it — fix,
+      shorten, change tone, or your own instruction. This part calls a language model,
+      so it needs a key.
+    </p>
+    <p id="keystate" class="keystate">Checking…</p>
+    <button id="setup" class="primary" type="button">Add an API key</button>
+    <p class="hint">
+      A Google AI Studio key is free. You can skip this entirely and still use the
+      underlines above.
+    </p>
+  </section>
+
+  <section class="card">
+    <h2><span class="n">3</span> Pin it to your toolbar</h2>
+    <p>
+      Click the <strong>extensions</strong> icon (the puzzle piece) in your toolbar, then
+      the pin next to Rewrite Buddy. The toolbar button is how you turn checking off on a
+      single site.
+    </p>
+  </section>
+
+  <footer>
+    <button id="options" class="link" type="button">All settings</button>
+    <span class="dot">·</span>
+    <button id="shortcuts" class="link" type="button">Change the hotkey</button>
+  </footer>
+</main>
+
+<!-- The same modules the content script loads, so the demo above is the real
+     engine rather than a mock-up of it. -->
+<script src="../content/rules.js"></script>
+<script src="../content/checker.js"></script>
+<script src="../content/metrics.js"></script>
+<script src="../content/underline.js"></script>
+<script src="../content/badge.js"></script>
+<script src="../content/live.js"></script>
+<script src="welcome.js" type="module"></script>
+</body>
+</html>

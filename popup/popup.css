@@ -1,0 +1,149 @@
+/* Toolbar popup. Deliberately small: this is the control people reach for
+   twenty times a day, and everything else lives on the settings page. */
+:root {
+  color-scheme: light dark;
+  --bg: #ffffff;
+  --fg: #1a1a1a;
+  --sub: #6b6b6b;
+  --line: rgba(0, 0, 0, .1);
+  --hover: rgba(0, 0, 0, .04);
+  --accent: #18794e;
+  --warn: #e5484d;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #232323;
+    --fg: #ececec;
+    --sub: #a9a9a9;
+    --line: rgba(255, 255, 255, .12);
+    --hover: rgba(255, 255, 255, .06);
+    --accent: #30a46c;
+  }
+}
+
+* { box-sizing: border-box; }
+
+body {
+  width: 280px;
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 13px/1.45 -apple-system, "Segoe UI", system-ui, sans-serif;
+}
+
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 14px 10px;
+  border-bottom: 1px solid var(--line);
+}
+h1 { font-size: 13px; font-weight: 600; margin: 0; }
+
+.count {
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: var(--hover);
+  color: var(--sub);
+  font-variant-numeric: tabular-nums;
+}
+.count.has { background: color-mix(in srgb, var(--warn) 15%, transparent); color: var(--warn); }
+.count.clean { background: color-mix(in srgb, var(--accent) 15%, transparent); color: var(--accent); }
+
+.unavailable {
+  margin: 0;
+  padding: 12px 14px;
+  color: var(--sub);
+  border-bottom: 1px solid var(--line);
+}
+
+#controls { padding: 4px 0; }
+
+.toggle {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 9px 14px;
+  cursor: pointer;
+}
+.toggle:hover { background: var(--hover); }
+.toggle input { margin: 2px 0 0; flex: none; width: 15px; height: 15px; accent-color: var(--accent); }
+.toggle input:disabled { cursor: default; }
+.toggle:has(input:disabled) { opacity: .45; cursor: default; }
+.text { min-width: 0; }
+.title { display: block; }
+.sub {
+  display: block;
+  color: var(--sub);
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px 10px;
+}
+.row:has(select:disabled) { opacity: .45; }
+.lab { color: var(--sub); }
+select {
+  font: inherit;
+  color: inherit;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 3px 6px;
+}
+
+footer {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--line);
+}
+.link {
+  font: inherit;
+  text-align: left;
+  background: none;
+  border: 0;
+  color: var(--fg);
+  padding: 9px 14px;
+  cursor: pointer;
+}
+.link:hover { background: var(--hover); }
+.link:focus-visible { outline: 2px solid #3b82f6; outline-offset: -2px; }
+kbd {
+  font: 11px/1 ui-monospace, Consolas, monospace;
+  background: var(--hover);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 2px 4px;
+}
+
+/* Tone row. Chips rather than a sentence, because the labels are a set and a
+   sentence would imply an order they do not have. */
+.tone {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  padding: 0 14px 10px;
+  font-size: 12px;
+}
+.tonelead { opacity: .55; }
+.tone .chip {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 8px; border-radius: 999px;
+  background: rgba(0,0,0,.06);
+}
+.tone .goalchip {
+  padding: 2px 8px; border-radius: 999px;
+  border: 1px solid rgba(0,0,0,.12); opacity: .7;
+}
+@media (prefers-color-scheme: dark) {
+  .tone .chip { background: rgba(255,255,255,.1); }
+  .tone .goalchip { border-color: rgba(255,255,255,.18); }
+}

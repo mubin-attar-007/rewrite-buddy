@@ -1,0 +1,125 @@
+:root { color-scheme: light dark; }
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  padding: 36px 20px 64px;
+  font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  color: #1a1a1a;
+  background: #f6f6f7;
+}
+main { max-width: 620px; margin: 0 auto; }
+
+header { margin-bottom: 26px; }
+h1 { margin: 0; font-size: 21px; letter-spacing: -.01em; }
+.sub { margin: 4px 0 0; color: #6c6c6c; font-size: 13px; }
+
+section {
+  margin-bottom: 16px; padding: 18px 20px;
+  background: #fff; border: 1px solid rgba(0,0,0,.09); border-radius: 11px;
+}
+h2 { margin: 0 0 14px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .07em; color: #8a8a8a; }
+
+.row { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+.lab { flex: 0 0 132px; font-size: 13px; color: #444; }
+.row input[type=text], .row input[type=password], .row select { flex: 1; min-width: 0; }
+.keywrap { flex: 1; display: flex; gap: 6px; min-width: 0; }
+.keywrap input { flex: 1; min-width: 0; }
+
+input[type=text], input[type=password], select {
+  font: inherit; font-size: 13px; padding: 7px 9px;
+  border: 1px solid rgba(0,0,0,.16); border-radius: 7px; background: #fff; color: #1a1a1a;
+}
+input:focus, select:focus { outline: 2px solid #2563c9; outline-offset: -1px; border-color: #2563c9; }
+
+.check { display: flex; align-items: flex-start; gap: 9px; margin: 14px 0 0; font-size: 13px; }
+.check input { margin: 4px 0 0; }
+
+.panel { display: none; padding-top: 4px; }
+.panel.on { display: block; }
+
+.note { margin: 10px 0 0; font-size: 12.5px; line-height: 1.55; color: #6c6c6c; }
+.note code, kbd {
+  font: 11.5px/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  padding: 2px 5px; border: 1px solid rgba(0,0,0,.14); border-radius: 5px; background: #f3f3f4;
+}
+kbd { border-bottom-width: 2px; }
+
+.actions { display: flex; align-items: center; gap: 10px; margin-top: 14px; }
+button {
+  font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
+  padding: 7px 14px; border-radius: 7px; border: 1px solid rgba(0,0,0,.14);
+  background: #fff; color: #222;
+}
+button:hover:not(:disabled) { background: rgba(0,0,0,.045); }
+button.primary { background: #1a1a1a; border-color: #1a1a1a; color: #fff; }
+button.primary:hover:not(:disabled) { background: #000; }
+button:disabled { opacity: .5; cursor: default; }
+button.ghost { font-weight: 500; }
+
+.result { font-size: 12.5px; }
+.result.ok { color: #1a7f37; }
+.result.bad { color: #b4232a; }
+.result.wait { color: #6c6c6c; }
+
+footer { display: flex; align-items: center; gap: 10px; margin-top: 20px; }
+
+@media (prefers-color-scheme: dark) {
+  body { color: #e9e9e9; background: #17181b; }
+  .sub, .lab, .note { color: #a0a0a0; }
+  .lab { color: #c4c4c4; }
+  section { background: #1f2024; border-color: rgba(255,255,255,.1); }
+  h2 { color: #868686; }
+  input[type=text], input[type=password], select { background: #282930; border-color: rgba(255,255,255,.16); color: #ededed; }
+  .note code, kbd { background: #282930; border-color: rgba(255,255,255,.16); }
+  button { background: #282930; border-color: rgba(255,255,255,.14); color: #e4e4e4; }
+  button:hover:not(:disabled) { background: #32343a; }
+  button.primary { background: #ededed; border-color: #ededed; color: #16171a; }
+  button.primary:hover:not(:disabled) { background: #fff; }
+  .result.ok { color: #4ac26b; }
+  .result.bad { color: #ff8b8b; }
+  .result.wait { color: #9a9a9a; }
+}
+
+/* --- Writing checks ---------------------------------------------------- */
+.subhead {
+  font-size: 13px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+  opacity: .6;
+  margin: 18px 0 8px;
+}
+.rules {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 2px 16px;
+}
+.rules label {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 5px 0;
+  font-size: 13px;
+  cursor: pointer;
+}
+.rules input { margin-top: 2px; flex: none; }
+.rules .why { display: block; opacity: .6; font-size: 12px; }
+.row.stack { display: block; }
+.row.stack .lab { display: block; margin-bottom: 6px; }
+.row.stack textarea {
+  width: 100%;
+  font: 13px/1.5 ui-monospace, "Cascadia Code", Consolas, monospace;
+  padding: 8px 10px;
+  border-radius: 6px;
+  resize: vertical;
+}
+
+/* The line under Goals that says what the current profile actually changes.
+   Bordered rather than italic so it reads as output, not as more prose. */
+.note.effect {
+  border-left: 3px solid var(--accent, #3b82f6);
+  padding: 6px 0 6px 10px;
+  margin-top: 10px;
+  min-height: 1em;
+}
