@@ -540,6 +540,17 @@ def doctor() -> int:
             ok = False
         print(f"  [{'OK' if good else '--'}] {label}" + (f"  {detail}" if detail else ""))
 
+    def note(label, detail=""):
+        """Context, not a verdict.
+
+        Some things are worth printing without being pass/fail. A missing .env
+        is the clearest case: the file is one of three places a key can come
+        from, and the supported path for the packaged exe -- paste the key into
+        Settings -- leaves no .env at all. Reporting that as a failed check
+        told a user whose app worked perfectly that something was wrong.
+        """
+        print(f"       {label}" + (f"  {detail}" if detail else ""))
+
     print("\nRewrite Buddy — self check\n" + "-" * 48)
 
     print("\nDependencies")
@@ -559,25 +570,30 @@ def doctor() -> int:
     line("model", True, model)
 
     env_path = envfile.found_env_path()
-    line(".env found", env_path is not None, str(env_path) if env_path else "none (not required)")
 
     key = providers.effective_key(cfg, cfg["provider"]) if cfg["provider"] != "ollama" else "n/a"
     source = providers.key_source(cfg, cfg["provider"]) if cfg["provider"] != "ollama" else "n/a"
     if cfg["provider"] != "ollama":
-        line("API key", bool(key), f"{envfile.mask(key)} from {source}")
-        # "I put my key in .env" plus ".env found" reads as "my key is in use".
-        # It is not, if something earlier in the order won -- and when the two
-        # hold DIFFERENT keys, the one being debugged is not the one running.
-        if env_path is not None and not source.startswith(env_path.name):
-            in_file = envfile.load_env_file()
-            names = envfile.GEMINI_KEYS if cfg["provider"] == "gemini" else envfile.OPENROUTER_KEYS
-            from_file = next((in_file[n] for n in names if (in_file.get(n) or "").strip()), "")
-            if from_file and from_file != key:
-                line("  note", True,
-                     f"your {env_path.name} holds a DIFFERENT key ({envfile.mask(from_file)}); "
-                     f"{source} wins")
-            elif from_file:
-                line("  note", True, f"the same key is also in {env_path.name}")
+        line("API key", bool(key), f"{envfile.mask(key)} from {source}"
+             if key else "not set — open Settings and paste one")
+        if env_path is None:
+            note(".env", "none found (not needed — Settings and the environment both work)")
+        else:
+            note(".env", str(env_path))
+            # "I put my key in .env" plus ".env found" reads as "my key is in
+            # use". It is not, if something earlier in the order won -- and
+            # when the two hold DIFFERENT keys, the one being debugged is not
+            # the one running.
+            if not source.startswith(env_path.name):
+                in_file = envfile.load_env_file()
+                names = (envfile.GEMINI_KEYS if cfg["provider"] == "gemini"
+                         else envfile.OPENROUTER_KEYS)
+                from_file = next((in_file[n] for n in names if (in_file.get(n) or "").strip()), "")
+                if from_file and from_file != key:
+                    note("", f"heads up: that file holds a DIFFERENT key "
+                             f"({envfile.mask(from_file)}); {source} wins")
+                elif from_file:
+                    note("", f"the same key is also in {env_path.name}")
     else:
         line("API key", True, "not needed for Ollama")
 

@@ -280,5 +280,71 @@ check("mask of a short string reveals nothing at all",
       set(envfile.mask("short")) == {"*"}, envfile.mask("short"))
 check("mask of an empty key says so", envfile.mask("") == "(none)", envfile.mask(""))
 
+print("\n9. --doctor only fails when something is actually wrong")
+# The packaged exe, working perfectly, reported "Some checks failed" because
+# it had no .env beside it -- while the same line said "not required". The
+# supported way to give the exe a key is the Settings window, which leaves no
+# .env at all, so the normal case was being reported as a fault.
+import contextlib
+import io as _io
+import tempfile as _tf
+
+import rewrite_buddy as rb
+
+_saved = {n: os.environ.get(n) for n in envfile.GEMINI_KEYS}
+_real_stream = rb.providers.get_provider("gemini")["stream"]
+_real_cwd = os.getcwd()
+try:
+    for n in envfile.GEMINI_KEYS:
+        os.environ.pop(n, None)
+    os.environ["GEMINI_API_KEY"] = "AIzaPRETENDKEYPRETENDKEY"
+
+    # No network, and no .env anywhere above the working directory.
+    rb.providers.get_provider("gemini")["stream"] = (
+        lambda cfg, system, user, cancelled: iter(["the quick brown fox jumped over the lazy dog"]))
+    empty = _tf.mkdtemp(prefix="rb-nodotenv-")
+    os.chdir(empty)
+    real_app_dir = envfile.app_dir
+    envfile.app_dir = lambda: Path(empty)
+
+    buf = _io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        code = rb.doctor()
+    report = buf.getvalue()
+
+    check("with no .env but a key in the environment, doctor passes", code == 0,
+          [ln for ln in report.splitlines() if "[--]" in ln] or "exit " + str(code))
+    check("and it does not claim anything failed",
+          "Some checks failed" not in report,
+          report.strip().splitlines()[-1] if report.strip() else "")
+    check("the missing .env is reported as context, not a failure",
+          ".env" in report and "[--] .env" not in report,
+          [ln for ln in report.splitlines() if ".env" in ln])
+    check("the key it did find is still named", "environment (GEMINI_API_KEY)" in report)
+    check("and the key itself is never printed whole",
+          "AIzaPRETENDKEYPRETENDKEY" not in report)
+
+    # A genuinely missing key must still fail.
+    for n in envfile.GEMINI_KEYS:
+        os.environ.pop(n, None)
+    buf = _io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        code = rb.doctor()
+    report = buf.getvalue()
+    check("with no key anywhere, doctor DOES fail", code == 1, "exit " + str(code))
+    check("and says which check failed", "[--] API key" in report,
+          [ln for ln in report.splitlines() if "[--]" in ln])
+    check("the failure tells the user what to do", "Settings" in report,
+          [ln for ln in report.splitlines() if "API key" in ln])
+finally:
+    envfile.app_dir = real_app_dir
+    os.chdir(_real_cwd)
+    rb.providers.get_provider("gemini")["stream"] = _real_stream
+    for n, v in _saved.items():
+        if v is None:
+            os.environ.pop(n, None)
+        else:
+            os.environ[n] = v
+
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)
