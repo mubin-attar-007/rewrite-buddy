@@ -27,6 +27,12 @@
   /* The de-facto opt-out attributes sites already use to turn Grammarly off.
    * Honouring them is free and it is what a well-behaved writing tool does. */
   const OPT_OUT = '[data-gramm="false"], [data-gramm_editor="false"], [data-enable-grammarly="false"], [data-rb-ignore]';
+  /* An explicit instruction to us, which outranks the generic one a page gives
+   * the browser. An editor that sets spellcheck="false" so it can draw its own
+   * underlines would otherwise get nothing from us either. data-rb-check="false"
+   * means the opposite, so nobody writing the obvious thing gets the opposite
+   * of what they asked for. */
+  const OPT_IN = '[data-rb-check]';
 
   let enabled = true;
   let attached = null;      // the element we are watching
@@ -121,7 +127,10 @@
     // spellcheck="false" is the standard way a page says "do not check this".
     // The IDL property is the browser's inherited answer; the attribute lookup
     // covers engines that do not implement it.
-    if (el.spellcheck === false || el.closest('[spellcheck="false"]')) return false;
+    const asked = el.closest(OPT_IN);
+    const optedIn = !!asked && asked.getAttribute('data-rb-check') !== 'false';
+    if (asked && !optedIn) return false;
+    if (!optedIn && (el.spellcheck === false || el.closest('[spellcheck="false"]'))) return false;
 
     if (el.tagName === 'TEXTAREA') return !el.disabled && !el.readOnly;
     if (el.tagName === 'INPUT') {

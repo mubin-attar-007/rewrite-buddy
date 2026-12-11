@@ -143,6 +143,11 @@ console.log('\n== target selection ==');
     <div id="code" contenteditable class="cm-content"></div>
     <div class="monaco-editor"><div id="code2" contenteditable></div></div>
     <div id="nospell" contenteditable spellcheck="false"></div>
+    <div id="optin" contenteditable spellcheck="false" data-rb-check="true"></div>
+    <div data-rb-check="true"><div id="optin2" contenteditable spellcheck="false"></div></div>
+    <div id="optinoff" contenteditable data-rb-check="false"></div>
+    <div id="optinbare" contenteditable spellcheck="false" data-rb-check></div>
+    <div id="optoutwins" contenteditable data-rb-check="true" data-gramm="false"></div>
     <div id="outer" contenteditable><p id="inner">x</p></div>
     <div id="plain"></div>`);
   const api = window.__rbLiveApi;
@@ -161,6 +166,17 @@ console.log('\n== target selection ==');
   check('code editor class is skipped', !api.resolveTarget($('code')));
   check('nested code editor is skipped', !api.resolveTarget($('code2')));
   check('spellcheck=false is honoured', !api.resolveTarget($('nospell')));
+  /* spellcheck="false" is addressed to the browser's spellchecker. A page that
+     turns that off to draw its own underlines -- which our own welcome page
+     does -- can still ask us explicitly. The reverse spelling has to mean the
+     reverse thing, or the obvious guess silently does the opposite. */
+  check('data-rb-check="true" overrides spellcheck=false', !!api.resolveTarget($('optin')));
+  check('an ancestor opt-in counts too', !!api.resolveTarget($('optin2')));
+  check('a bare data-rb-check attribute opts in', !!api.resolveTarget($('optinbare')));
+  check('data-rb-check="false" opts out even with spellcheck on',
+    !api.resolveTarget($('optinoff')));
+  check('an opt-out attribute still beats an opt-in',
+    !api.resolveTarget($('optoutwins')));
   check('non-editable div is not a target', !api.resolveTarget($('plain')));
   check('null target is handled', !api.resolveTarget(null));
 

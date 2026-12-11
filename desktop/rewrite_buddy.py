@@ -565,6 +565,19 @@ def doctor() -> int:
     source = providers.key_source(cfg, cfg["provider"]) if cfg["provider"] != "ollama" else "n/a"
     if cfg["provider"] != "ollama":
         line("API key", bool(key), f"{envfile.mask(key)} from {source}")
+        # "I put my key in .env" plus ".env found" reads as "my key is in use".
+        # It is not, if something earlier in the order won -- and when the two
+        # hold DIFFERENT keys, the one being debugged is not the one running.
+        if env_path is not None and not source.startswith(env_path.name):
+            in_file = envfile.load_env_file()
+            names = envfile.GEMINI_KEYS if cfg["provider"] == "gemini" else envfile.OPENROUTER_KEYS
+            from_file = next((in_file[n] for n in names if (in_file.get(n) or "").strip()), "")
+            if from_file and from_file != key:
+                line("  note", True,
+                     f"your {env_path.name} holds a DIFFERENT key ({envfile.mask(from_file)}); "
+                     f"{source} wins")
+            elif from_file:
+                line("  note", True, f"the same key is also in {env_path.name}")
     else:
         line("API key", True, "not needed for Ollama")
 

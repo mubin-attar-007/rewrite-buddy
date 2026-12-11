@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<!-- Real-browser FLOW check.
+     geometry.html measures pixels but reaches past live.js: it calls the
+     checker and the overlay directly. That left the one path a user actually
+     takes untested -- focus a field, let live.js decide whether to attach,
+     type, click a suggestion, watch the text change -- and a bug lived there:
+     the welcome page's own demo box set spellcheck="false", live.js honoured
+     it, and the demo drew nothing while every unit test passed.
+
+     This page drives live.js the way a person does. It also covers the two
+     things jsdom cannot judge at all: document.execCommand('insertText') and
+     the native undo stack it exists to preserve. Run through test/flows.mjs. -->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  body { margin: 0; font: 16px/24px "Courier New", monospace; }
+  textarea, #rich, #optin, #nospell {
+    font: 16px/24px "Courier New", monospace;
+    padding: 10px; border: 2px solid #999; box-sizing: border-box;
+    display: block; width: 600px; margin: 0 0 8px;
+  }
+  textarea { height: 110px; }
+  #rich p { margin: 0; }
+</style>
+</head>
+<body>
+
+<textarea id="plain">teh team recieved the report adn seperate it.</textarea>
+<textarea id="nospell" spellcheck="false">teh team recieved the report.</textarea>
+<textarea id="optin" spellcheck="false" data-rb-check="true">teh team recieved the report.</textarea>
+<div id="rich" contenteditable><p>Alpha teh first</p><p>Beta adn second</p></div>
+<textarea id="typing"></textarea>
+
+<pre id="out"></pre>
+
+<script>
+  // Force shadow roots open so this harness can inspect what was drawn.
+  const realAttach = Element.prototype.attachShadow;
+  Element.prototype.attachShadow = function (init) {
+    return realAttach.call(this, { ...init, mode: 'open' });
+  };
+  let STORED = {};
+  window.chrome = {
+    storage: {
+      local: {
+        get: () => Promise.resolve({ settings: STORED }),
+        set: (p) => { Object.assign(STORED, p.settings || {}); return Promise.resolve(); },
+      },
+      onChanged: { addListener: () => {} },
+    },
+    runtime: { onMessage: { addListener: () => {} } },
+  };
+</script>
+
+<script src="../extension/content/rules.js"></script>
+<script src="../extension/content/phrases.js"></script>
+<script src="../extension/content/checker.js"></script>
+<script src="../extension/content/metrics.js"></script>
+<script src="../extension/content/tone.js"></script>
+<script src="../extension/content/goals.js"></script>
+<script src="../extension/content/underline.js"></script>
+<script src="../extension/content/badge.js"></script>
+<script src="../extension/content/live.js"></script>
+
+<script>
+const out = document.getElementById('out');
+let pass = 0, fail = 0;
+const log = (s) => { out.textContent += s + '\n'; };
+function check(name, cond, extra) {
+  if (cond) { pass++; log('  PASS  ' + name); }
+  else { fail++; log('  FAIL  ' + name + (extra ? '  <- ' + extra : '')); }
+}
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const $ = (id) => document.getElementById(id);
+
+/* Walk every open shadow root looking for drawn marks or card buttons. */
+function allRoots() {
+  const roots = [document];
+  for (const el of document.querySelectorAll('*')) if (el.shadowRoot) roots.push(el.shadowRoot);
+  return roots;
+}
+function marks() {
+  let n = 0;
+  for (const r of allRoots()) n += r.querySelectorAll('.rb-mark, [data-rb-mark], .mark').length;
+  return n;
+}
+function buttonsByText() {
+  const map = new Map();
+  for (const r of allRoots()) {
+    for (const b of r.querySelectorAll('button')) {
+      const t = (b.textContent || '').trim();
+      if (t && !map.has(t)) map.set(t, b);
+    }
+  }
+  return map;
+}
+
+(async () => {
+try {
+  const api = window.__rbLiveApi;
+  const C = window.__rbChecker;
+  log('== the modules a real page loads ==');
+  check('checker present', !!C);
+  check('live driver present', !!api);
+  check('tone present', !!window.__rbTone);
+  check('goals present', !!window.__rbGoals);
+  check('phrases present', !!window.__rbPhrases);
+  if (!api) throw new Error('live.js did not run');
+
+  log('\n== focusing a field is enough: no test-only wiring ==');
+  $('plain').focus();
+  await wait(1200);
+  let st = api._state();
+  check('live.js attached by itself', st.attachedTag === 'TEXTAREA', JSON.stringify(st));
+  check('it found issues to draw', st.issueCount >= 3, JSON.stringify(st));
+  check('and it actually drew them', marks() >= 3, 'marks=' + marks());
+
+  log('\n== spellcheck="false" and the explicit override, in a real browser ==');
+  $('nospell').focus();
+  await wait(600);
+  st = api._state();
+  check('a spellcheck="false" field is left alone', st.attachedTag === null, JSON.stringify(st));
+  $('optin').focus();
+  await wait(900);
+  st = api._state();
+  check('data-rb-check="true" brings it back', st.attachedTag === 'TEXTAREA', JSON.stringify(st));
+  check('and it is checked', st.issueCount >= 2, JSON.stringify(st));
+
+  log('\n== applying a fix edits the field, and undo still works ==');
+  const ta = $('plain');
+  ta.focus();
+  await wait(900);
+  const before = ta.value;
+  let issues = C.check(ta.value, api._options());
+  const teh = issues.find((i) => i.text === 'teh');
+  check('the checker offers a replacement for "teh"',
+    !!teh && (teh.replacements || []).includes('the'), JSON.stringify(teh && teh.replacements));
+  api.applyFix(teh, 'the');
+  await wait(400);
+  check('the field text changed', ta.value !== before, ta.value);
+  check('it changed to the right thing', ta.value.startsWith('the team'), ta.value);
+  check('the rest of the sentence is untouched',
+    ta.value.includes('recieved the report adn seperate it.'), ta.value);
+  // The whole reason execCommand is tried first: Ctrl+Z must still work.
+  ta.focus();
+  const undone = document.execCommand('undo');
+  check('undo is still available after our edit', undone !== false, String(undone));
+  check('and it puts the typo back', ta.value === before, ta.value);
+  document.execCommand('redo');
+  await wait(400);
+
+  log('\n== the same in a contenteditable, without wrecking its structure ==');
+  const rich = $('rich');
+  rich.focus();
+  await wait(900);
+  st = api._state();
+  check('live.js attached to the rich editor', st.attachedTag === 'DIV', JSON.stringify(st));
+  const model = api.buildModel(rich);
+  const rIssues = C.check(model.text, api._options());
+  const adn = rIssues.find((i) => i.text === 'adn');
+  check('it found the typo in the second paragraph', !!adn, JSON.stringify(rIssues.map(i => i.text)));
+  if (adn) {
+    api.applyFix(adn, 'and');
+    await wait(400);
+    check('the paragraph text was corrected', /Beta and second/.test(rich.innerText), rich.innerText);
+    check('the paragraphs survived the edit', rich.querySelectorAll('p').length === 2,
+      rich.innerHTML.slice(0, 120));
+    check('the other paragraph is untouched', /Alpha teh first/.test(rich.innerText), rich.innerText);
+  }
+
+  log('\n== the suggestion card is a real, clickable thing ==');
+  ta.focus();
+  await wait(900);
+  issues = C.check(ta.value, api._options());
+  const target = issues.find((i) => (i.replacements || []).length > 0);
+  api.openCard(target);
+  await wait(200);
+  check('the card opened', api._state().hasCard, JSON.stringify(api._state()));
+  let btns = buttonsByText();
+  check('it offers the replacement as a button', btns.has(target.replacements[0]),
+    [...btns.keys()].join(' | '));
+  check('it offers Ignore', btns.has('Ignore'), [...btns.keys()].join(' | '));
+  const valueBefore = ta.value;
+  btns.get(target.replacements[0]).click();
+  await wait(500);
+  check('clicking the button applied the fix', ta.value !== valueBefore, ta.value);
+  check('and closed the card', !api._state().hasCard);
+
+  log('\n== Ignore removes an issue and keeps it gone ==');
+  ta.focus();
+  await wait(900);
+  issues = C.check(ta.value, api._options());
+  const toIgnore = issues[0];
+  const countBefore = api._state().issueCount;
+  api.openCard(toIgnore);
+  await wait(150);
+  buttonsByText().get('Ignore').click();
+  await wait(900);
+  check('the issue count dropped', api._state().issueCount < countBefore,
+    `${countBefore} -> ${api._state().issueCount}`);
+  check('it is remembered as ignored', api._ignored().length >= 1, JSON.stringify(api._ignored()));
+  // Force a fresh check: an ignored issue must not come back.
+  ta.dispatchEvent(new Event('input', { bubbles: true }));
+  await wait(1200);
+  check('a re-check does not bring it back', api._state().issueCount < countBefore,
+    JSON.stringify(api._state()));
+
+  log('\n== typing drives a re-check ==');
+  const typing = $('typing');
+  typing.focus();
+  await wait(400);
+  typing.value = 'This sentence is completely fine and correct.';
+  typing.dispatchEvent(new Event('input', { bubbles: true }));
+  await wait(1200);
+  const cleanCount = api._state().issueCount;
+  typing.value = 'teh recieved adn seperate occured definately.';
+  typing.dispatchEvent(new Event('input', { bubbles: true }));
+  await wait(1200);
+  check('clean text produced few issues', cleanCount <= 2, String(cleanCount));
+  check('mistyped text produced more', api._state().issueCount > cleanCount,
+    `${cleanCount} -> ${api._state().issueCount}`);
+
+  log('\n== the badge counts what is actually drawn ==');
+  const hosts = [...document.querySelectorAll('*')].filter((e) => e.shadowRoot);
+  check('something was attached to the page', hosts.length >= 1, String(hosts.length));
+  let badgeText = '';
+  for (const r of allRoots()) {
+    const b = r.querySelector('.dot');
+    if (b && b.textContent.trim()) { badgeText = b.textContent.trim(); break; }
+  }
+  check('the badge shows a number', /^\d+$/.test(badgeText), JSON.stringify(badgeText));
+  check('the number matches the issue count',
+    Number(badgeText) === api._state().issueCount,
+    `${badgeText} vs ${api._state().issueCount}`);
+
+  log('\n== detaching cleans up after itself ==');
+  api.detach();
+  await wait(300);
+  check('nothing is attached', api._state().attachedTag === null);
+} catch (e) {
+  fail++;
+  log('  FAIL  the page threw: ' + (e && e.message));
+  log(String(e && e.stack || '').split('\n').slice(0, 4).join('\n'));
+}
+log(`\nRESULT ${pass} passed, ${fail} failed`);
+})();
+</script>
+</body>
+</html>

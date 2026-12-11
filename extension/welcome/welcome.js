@@ -34,7 +34,17 @@ if (!needsKey) {
 try {
   const commands = await chrome.commands.getAll();
   const rewrite = commands.find((c) => c.name === 'rewrite-selection');
-  $('hotkey').textContent = rewrite?.shortcut || 'the rewrite hotkey (not set)';
+  if (rewrite?.shortcut) {
+    $('hotkey').textContent = rewrite.shortcut;
+  } else {
+    /* Chrome silently leaves a suggested key unassigned when something else
+     * already owns it. Printing "(not set)" inside a <kbd> reads as a broken
+     * key cap rather than as something the reader can act on, so say what
+     * happened and put the fix next to it. */
+    $('hotkey').textContent = 'not set';
+    $('hotkey').classList.add('unset');
+    $('nohotkey').hidden = false;
+  }
 } catch {
   $('hotkey').textContent = 'Ctrl+Shift+K';
 }
@@ -42,6 +52,8 @@ try {
 /* --- buttons ------------------------------------------------------------ */
 $('setup').addEventListener('click', () => chrome.runtime.openOptionsPage());
 $('options').addEventListener('click', () => chrome.runtime.openOptionsPage());
+$('pickhotkey').addEventListener('click', () =>
+  chrome.tabs.create({ url: 'chrome://extensions/shortcuts' }));
 $('shortcuts').addEventListener('click', () =>
   chrome.tabs.create({ url: 'chrome://extensions/shortcuts' }));
 

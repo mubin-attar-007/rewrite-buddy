@@ -21,7 +21,7 @@
       press <kbd>Ctrl</kbd>+<kbd>.</kbd> — for the fix.
     </p>
 
-    <textarea id="demo" rows="5" spellcheck="false">teh team recieved the report on tuesday. In order to utilize it, basically we should seperate the data adn analyze it. The summary was written by Dana. It was very good.</textarea>
+    <textarea id="demo" rows="5" spellcheck="false" data-rb-check="true">teh team recieved the report on tuesday. In order to utilize it, basically we should seperate the data adn analyze it. The summary was written by Dana. It was very good.</textarea>
 
     <p class="hint">
       The circle in the corner of the box shows how many suggestions are waiting.
@@ -50,6 +50,10 @@
       Select text anywhere and press <kbd id="hotkey">Ctrl</kbd> to rewrite it — fix,
       shorten, change tone, or your own instruction. This part calls a language model,
       so it needs a key.
+    </p>
+    <p id="nohotkey" class="hint nohotkey" hidden>
+      Chrome did not assign a shortcut — usually because another extension already
+      uses it. <button id="pickhotkey" class="link" type="button">Pick one now</button>
     </p>
     <p id="keystate" class="keystate">Checking…</p>
     <button id="setup" class="primary" type="button">Add an API key</button>

@@ -73,3 +73,11 @@ kbd {
   background: var(--bg); border: 1px solid var(--line);
   border-radius: 4px; padding: 2px 5px;
 }
+
+/* An unassigned shortcut is not a key you can press; stop it looking like one. */
+kbd.unset {
+  font-style: italic;
+  opacity: .7;
+  border-style: dashed;
+}
+.nohotkey { margin-top: -4px; }

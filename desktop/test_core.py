@@ -228,5 +228,57 @@ check("unfrozen: one of the candidates actually exists on disk",
 check("unfrozen: it is the extension's icon",
       real and real[0].parent.parent.name == "extension", str(real[:1]))
 
+print("\n8. which key wins, and whether the app says so")
+# This decided which of two different Gemini keys a real machine was using,
+# while --doctor printed ".env found" directly above it. The order is fine;
+# being unable to see it was not. Nothing here may leak a key into `source`.
+_saved_env = {n: os.environ.get(n) for n in envfile.GEMINI_KEYS}
+try:
+    for n in envfile.GEMINI_KEYS:
+        os.environ.pop(n, None)
+
+    key, source = envfile.resolve_key("gemini", "  CONFIG_KEY  ")
+    check("a key typed into Settings beats everything", key == "CONFIG_KEY", key)
+    check("and says so without quoting the key",
+          source == "settings" and "CONFIG_KEY" not in source, source)
+
+    os.environ["GEMINI_API_KEY"] = "ENV_KEY"
+    key, source = envfile.resolve_key("gemini", "CONFIG_KEY")
+    check("Settings still wins over the environment", key == "CONFIG_KEY", key)
+    key, source = envfile.resolve_key("gemini", "")
+    check("with no Settings key, the environment is used", key == "ENV_KEY", key)
+    check("the source names the variable, not the value",
+          "GEMINI_API_KEY" in source and "ENV_KEY" not in source, source)
+
+    key, source = envfile.resolve_key("gemini", "   ")
+    check("a whitespace-only Settings key does not count as set", key == "ENV_KEY", key)
+
+    for n in envfile.GEMINI_KEYS:
+        os.environ.pop(n, None)
+    os.environ["GEMINI_KEY"] = "LAST_RESORT"
+    key, _ = envfile.resolve_key("gemini", "")
+    check("a less common variable name is still honoured", key == "LAST_RESORT", key)
+    os.environ.pop("GEMINI_KEY", None)
+
+    key, source = envfile.resolve_key("gemini", "")
+    if key:
+        check("falling through to .env is reported as the file", ".env" in source, source)
+        check("and the file's source string holds no key", key not in source, source)
+    else:
+        check("with nothing set anywhere it reports 'not set'", source == "not set", source)
+finally:
+    for n, v in _saved_env.items():
+        if v is None:
+            os.environ.pop(n, None)
+        else:
+            os.environ[n] = v
+
+check("mask never shows the middle of a key",
+      "SECRETMIDDLE" not in envfile.mask("AIzaSECRETMIDDLEabcd"),
+      envfile.mask("AIzaSECRETMIDDLEabcd"))
+check("mask of a short string reveals nothing at all",
+      set(envfile.mask("short")) == {"*"}, envfile.mask("short"))
+check("mask of an empty key says so", envfile.mask("") == "(none)", envfile.mask(""))
+
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

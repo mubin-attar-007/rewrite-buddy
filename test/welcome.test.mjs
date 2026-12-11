@@ -202,6 +202,79 @@ console.log('\n== the demo is driven by the real engine, not a mock ==');
     $('demo') !== null);
 }
 
+/* What the first screenshot of a real install showed: Chrome had assigned no
+ * shortcut, and the page rendered "press [the rewrite hotkey (not set)]" --
+ * a key cap containing an apology. Chrome leaves a suggested key unassigned
+ * whenever something else already owns it, so this is a state real users hit
+ * on day one, and the page has to make it actionable. */
+console.log('\n== an unassigned shortcut is explained, not mumbled ==');
+{
+  const { $ } = await open({ shortcut: 'Ctrl+Shift+K' });
+  check('an assigned shortcut is shown as a key', $('hotkey').textContent === 'Ctrl+Shift+K');
+  check('no "set one" prompt when there is nothing to fix', $('nohotkey').hidden === true);
+  check('the key cap looks like a key', !$('hotkey').classList.contains('unset'));
+}
+{
+  const { $, opened } = await open({ shortcut: '' });
+  check('an unassigned shortcut does not pretend to be a key',
+    !/\(not set\)/.test($('hotkey').textContent), JSON.stringify($('hotkey').textContent));
+  check('it is marked as unset so it is not styled as pressable',
+    $('hotkey').classList.contains('unset'));
+  check('the page explains why there is no shortcut', $('nohotkey').hidden === false);
+  check('the explanation names the likely cause',
+    /another extension/i.test($('nohotkey').textContent), $('nohotkey').textContent.trim());
+  $('pickhotkey').click();
+  check('and the button opens Chrome\'s shortcut settings',
+    opened.includes('chrome://extensions/shortcuts'), JSON.stringify(opened));
+}
+{
+  const { $ } = await open({ commandsThrow: true });
+  check('if the commands API is unavailable it still shows something',
+    $('hotkey').textContent.trim().length > 0, $('hotkey').textContent);
+}
+
+/* The bug this exists to prevent: every check above passed while the demo box
+ * was, in fact, never checked. The page carried spellcheck="false" to keep
+ * Chrome's native squiggles from clashing with ours -- and live.js honours
+ * spellcheck="false" as "do not check this", correctly, so it refused to
+ * attach. The engine found nine mistakes in the text and drew nothing.
+ *
+ * Asserting the text contains catchable mistakes is not enough. The thing to
+ * assert is that live.js would accept the ELEMENT. */
+console.log('\n== the demo box is one the engine will actually attach to ==');
+{
+  const dom = new JSDOM(HTML, { url: 'chrome-extension://abcdefghijklmnop/welcome/welcome.html' });
+  const w = dom.window;
+  w.chrome = {
+    storage: { local: { get: async () => ({ settings: {} }) }, onChanged: { addListener() {} } },
+    runtime: { onMessage: { addListener() {} } },
+  };
+  /* jsdom's window.eval resolves bare `window` through the Node global, not
+     through the jsdom realm, so these two lines are what makes the modules
+     land on THIS page rather than on whichever window ran last. */
+  globalThis.window = w;
+  globalThis.document = w.document;
+  let loadError = null;
+  for (const f of ['rules.js', 'checker.js', 'metrics.js', 'underline.js', 'badge.js', 'live.js']) {
+    try {
+      w.eval(fs.readFileSync(new URL(`../extension/content/${f}`, import.meta.url), 'utf8'));
+    } catch (e) { loadError = `${f}: ${e.message}`; break; }
+  }
+  check('every content module evaluates without throwing', !loadError, loadError || '');
+  const api = w.__rbLiveApi;
+  const demo = w.document.getElementById('demo');
+  check('live.js is running on the page', !!api);
+  check('isCheckable accepts the demo box', api.isCheckable(demo) !== false,
+    `spellcheck=${JSON.stringify(demo.getAttribute('spellcheck'))} ` +
+    `data-rb-check=${JSON.stringify(demo.getAttribute('data-rb-check'))}`);
+  const target = api.resolveTarget(demo);
+  check('resolveTarget returns the box itself', target && target.el === demo, JSON.stringify(!!target));
+  check('it is treated as a plain field, not a rich editor',
+    target && target.kind === 'field', target && target.kind);
+  check('and the engine has something to draw on it',
+    w.__rbChecker.check(demo.value, { dialect: 'us' }).length >= 3);
+}
+
 console.log('\n== the page tells the truth about privacy ==');
 {
   const text = new JSDOM(HTML).window.document.body.textContent.replace(/\s+/g, ' ');
