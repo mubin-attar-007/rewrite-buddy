@@ -13,14 +13,34 @@
 (() => {
   if (window.__rbLive) return;
 
-  /* The manifest sets match_about_blank:false, so Chrome never puts us in an
-   * about:blank or srcdoc frame. Programmatic injection -- which is how a tab
-   * that was already open when the extension was installed gets the engine --
-   * has no equivalent option, so the rule belongs here instead: such a frame
-   * reads its own hostname as the empty string, which is in nobody's "turned
-   * off on these sites" list, so underlining would start on a site the user
-   * had switched off. */
-  if (window.location.protocol === 'about:') return;
+  /* Which site are we on? Normally this frame's own hostname -- but an
+   * about:blank or srcdoc frame reads that as the empty string, which is in
+   * nobody's "turned off on these sites" list, so underlining there would
+   * ignore a site the user had switched off.
+   *
+   * The manifest sets match_about_blank:false, so Chrome never injects us into
+   * such a frame declaratively. Programmatic injection -- how a tab that was
+   * already open when the extension was installed gets the engine -- has no
+   * equivalent option, so the rule belongs here. Refusing outright was too
+   * blunt: the classic iframe-based editors (TinyMCE, CKEditor 4) put the
+   * editable body in precisely this kind of frame, and bailing out would take
+   * live checking off every page that uses one. Such a frame inherits its
+   * parent's origin, so ask the ancestors, and give up only when none of them
+   * will say. */
+  const host = (() => {
+    if (window.location.hostname) return window.location.hostname;
+    let frame = window;
+    for (let hops = 0; hops < 20 && frame !== frame.parent; hops += 1) {
+      frame = frame.parent;
+      try {
+        if (frame.location.hostname) return frame.location.hostname;
+      } catch {
+        return '';        // cross-origin ancestor: we cannot know where we are
+      }
+    }
+    return '';
+  })();
+  if (!host && window.location.protocol === 'about:') return;
 
   window.__rbLive = true;
 
@@ -56,12 +76,23 @@
   let card = null;          // suggestion popover
   let checkTimer = 0;
   let drawPending = false;
-  /* False until the first check has actually run. The popup asks this frame
-   * what it is seeing, and it may ask the instant after injecting us into a
-   * tab that was already open -- at which point `attached` is still null and
-   * `issues` is still empty, which would be reported as "no text field", or a
-   * green "no suggestions" for a page full of mistakes. */
-  let booted = false;
+  /* The popup asks this frame what it is seeing, and it may ask the instant
+   * after injecting us into a tab that was already open. Answering then would
+   * report "no text field" for a page that has one, or a green "no
+   * suggestions" for a page full of mistakes, and the popup stops asking as
+   * soon as it gets an answer -- so the answer has to say when it is worth
+   * having.
+   *
+   * It is worth having once all four of these hold. Tracking "a check has run"
+   * instead was wrong in both directions: a frame that attached and then lost
+   * focus inside DEBOUNCE_FOCUS never ran one and so never became ready, while
+   * a frame that had already checked an earlier field reported ready in the
+   * 120ms after switching to a new one -- with `issues` emptied, which is the
+   * green-on-typos answer this is here to prevent. */
+  let prefsLoaded = false;      // we know whether checking is even on here
+  let dictionaryWait = false;   // a word-list request is outstanding
+  const statusReady = () =>
+    prefsLoaded && !!checker() && !checkTimer && !dictionaryWait;
 
   const checker = () => window.__rbChecker;
   const overlay = () => window.__rbUnderline;
@@ -86,7 +117,12 @@
     } catch {
       s = {};
     }
-    if (token !== prefsToken) return enabled;   // a newer read has overtaken us
+    if (token !== prefsToken) return null;
+    /* Deliberately null, not `enabled`. This function does not own that
+     * variable -- its callers assign it from the return value, a microtask
+     * later -- so returning it here handed back the stale value the newer read
+     * had not written yet, and whichever call finished LAST won. A site the
+     * user had switched off could come back on and stay on. */
     /* The goal profile is resolved here, once per settings change, rather than
      * on every keystroke: it is pure table lookup but it runs for every field
      * on the page and the result cannot change between checks. */
@@ -105,7 +141,7 @@
     ignored = new Set(s.ignoredIssues || []);
 
     if (s.liveCheck === false) return false;
-    return !(s.liveDisabledSites || []).includes(location.hostname);
+    return !(s.liveDisabledSites || []).includes(host);
   }
 
   /** Dismissals must outlive the tab, or the same brand name is queried on
@@ -267,6 +303,10 @@
   }
 
   function runCheck() {
+    /* setTimeout does not clear its own id, and statusReady() reads this to
+     * mean "a check is pending". A stale id left here would keep the frame
+     * reporting not-ready for as long as the page stayed open. */
+    checkTimer = 0;
     if (!enabled || !attached) return;
     const engine = checker();
     if (!engine) return;
@@ -279,13 +319,11 @@
       // An empty field gets no badge; a long or clean one still does, because
       // the badge is also how the user reaches the document statistics.
       if (model.text) badge()?.show(attached, [], model.text); else badge()?.hide();
-      booted = true;
       return;
     }
 
     const before = issues.length;
     issues = engine.check(model.text, checkOptions).filter((i) => !ignored.has(keyOf(i)));
-    booted = true;
     /* Tone reads the same text the checker just read, on the same tick, so the
      * badge can never show a tone for one version of the field and a count for
      * another. It is pure arithmetic over word lists -- no network, no model. */
@@ -447,14 +485,25 @@
      * unknown words it finds, because searching for all of them on every
      * keystroke froze the tab. The rest arrive here with none -- and the card
      * then said "X is not in the dictionary" with no fix and an invitation to
-     * add it, which is how a genuine typo gets whitelisted forever.
+     * add it, which is how a genuine typo gets whitelisted forever. So search
+     * for the one word the user actually clicked.
      *
-     * One word, once, when somebody actually looks at it, costs about a
-     * millisecond. Do it here instead. */
-    if (issue.type === 'spelling' && !(issue.replacements || []).length) {
+     * One edit out here, because this runs before the card is shown and one
+     * edit is 0.2-0.6ms against the real word list. Two edits out is 110-220ms
+     * and happens below, once the card is up. `searched` because an empty
+     * result looks identical to never having looked: without it a hopeless
+     * word was searched again on every re-open. */
+    if (issue.type === 'spelling' && !(issue.replacements || []).length && !issue.searched) {
       const engine = checker();
       if (engine?.suggest && engine.hasDictionary()) {
-        issue.replacements = engine.suggest(issue.text, 3, true);
+        issue.searched = true;
+        issue.replacements = engine.suggest(issue.text, 3, false);
+        if (issue.replacements.length) {
+          /* The message was built as the no-fix half of a pair in checker.js
+           * and still read "X is not in the dictionary" -- directly above a
+           * working fix button, and read out as both by the screen reader. */
+          issue.message = `Spelling: \u201c${issue.replacements[0]}\u201d`;
+        }
       }
     }
 
@@ -462,15 +511,7 @@
     card.msg.textContent = issue.message;
 
     for (const replacement of (issue.replacements || []).slice(0, 3)) {
-      const b = document.createElement('button');
-      b.className = 'fix';
-      b.textContent = replacement;
-      b.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        applyFix(issue, replacement);
-      });
-      card.row.appendChild(b);
+      card.row.appendChild(fixButton(issue, replacement));
     }
 
     const skip = document.createElement('button');
@@ -522,7 +563,57 @@
     }
     announce(`${issue.message} ${issue.replacements?.length
       ? 'Suggested: ' + issue.replacements.join(', ') : ''}`.trim());
+
+    /* Still nothing to offer: go two edits out, but not while the user waits.
+     * Searching two edits out is the square of one edit and it only ever runs
+     * when the cheap pass found nothing -- which is this branch -- so doing it
+     * above, before the card is built, cost 110-220ms of frozen tab on every
+     * click that landed on a foreign word or a name. check() can afford the
+     * deep search on a short field, so without this a long field would give
+     * worse suggestions than a short one for the same typo. */
+    if (issue.type === 'spelling' && !(issue.replacements || []).length
+        && !issue.deepSearched) {
+      issue.deepSearched = true;
+      setTimeout(() => deepen(issue), 0);
+    }
     return true;
+  }
+
+  function fixButton(issue, replacement) {
+    const b = document.createElement('button');
+    b.className = 'fix';
+    b.textContent = replacement;
+    b.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      applyFix(issue, replacement);
+    });
+    return b;
+  }
+
+  /** Fold a two-edit suggestion into the card the user is already reading.
+   *
+   * Patched in place rather than rebuilt. Rebuilding would re-run
+   * positionCard, which closes the card outright when it cannot measure the
+   * word -- so a card the user was reading could simply vanish a fifth of a
+   * second after it opened. */
+  function deepen(issue) {
+    if (!card || card.issue !== issue) return;      // closed, or moved on
+    const engine = checker();
+    if (!engine?.suggest || !engine.hasDictionary()) return;
+    const found = engine.suggest(issue.text, 3, true);
+    if (!found.length) return;
+    if (!card || card.issue !== issue) return;      // closed while we searched
+    issue.replacements = found;
+    issue.message = `Spelling: \u201c${found[0]}\u201d`;
+    card.msg.textContent = issue.message;
+    // Fix buttons come first in the row; Ignore and Add to dictionary keep
+    // their places after them.
+    const anchor = card.row.firstChild;
+    for (const replacement of found.slice(0, 3)) {
+      card.row.insertBefore(fixButton(issue, replacement), anchor);
+    }
+    announce(`${issue.message} Suggested: ${found.join(', ')}`);
   }
 
   const txt = (t) => document.createTextNode(t);
@@ -738,6 +829,12 @@
     const engine = checker();
     if (dictionaryAsked || !engine || engine.hasDictionary()) return;
     dictionaryAsked = true;
+    /* Until this settles, a check finds no misspellings at all: isKnown() says
+     * yes to every word while no list is loaded. The request is a service
+     * worker round trip and the first check is 120ms away, so the check
+     * normally wins -- and the popup, which stops asking at the first ready
+     * answer, used to be told "no suggestions" about a field full of typos. */
+    dictionaryWait = true;
     (async () => {
       let words = '';
       let count;
@@ -749,6 +846,7 @@
         /* The worker was asleep or the extension was reloaded under us. The
          * typo table still works, so there is nothing to tell the user. */
         dictionaryAsked = false;
+        dictionaryWait = false;
         return;
       }
       if (!words || !engine.loadDictionary(words, count)) {
@@ -758,8 +856,10 @@
          * focus try again, instead of leaving this frame on the typo table for
          * as long as the page stays open. */
         dictionaryAsked = false;
+        dictionaryWait = false;
         return;
       }
+      dictionaryWait = false;
       // Re-check what is already on screen, so underlines appear for the text
       // the user had typed before the list landed.
       if (attached) runCheck();
@@ -785,6 +885,7 @@
     model = null;
     issues = [];
     clearTimeout(checkTimer);
+    checkTimer = 0;
     closeCard();
     overlay()?.clear();
     badge()?.hide();
@@ -891,12 +992,12 @@
       if (msg?.type !== 'rewrite-buddy:status') return false;
       respond({
         ok: true,
-        /* Whether the three fields below mean anything yet. See `booted`. */
-        ready: booted,
+        /* Whether the three fields below mean anything yet. See statusReady. */
+        ready: statusReady(),
         enabled,
         attached: !!attached,
         issues: issues.length,
-        host: location.hostname,
+        host,
         /* Labels only, never the dimension vector or the raw signals. The
          * popup has nothing to do with those, and a smaller reply is a smaller
          * thing to get wrong. */
@@ -910,11 +1011,10 @@
   } catch { /* no runtime in tests */ }
 
   loadPrefs().then((on) => {
+    if (on === null) return;      // overtaken; the newer read owns `enabled`
     enabled = on;
+    prefsLoaded = true;
     if (enabled) start();
-    /* Checking is off, or there was nothing focused to attach to: no first
-     * check is coming, so what we would report is already the true answer. */
-    if (!enabled || !attached) booted = true;
   });
 
   /* Everything a check reads. Compared across a settings change to tell "the
@@ -935,6 +1035,8 @@
       if (area !== 'local' || !changes.settings) return;
       const before = checkSignature();
       loadPrefs().then((on) => {
+        if (on === null) return;    // overtaken; the newer read owns `enabled`
+        prefsLoaded = true;
         if (on !== enabled) {
           enabled = on;
           if (enabled) start(); else stop();

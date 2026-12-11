@@ -63,7 +63,14 @@ if (BLOCKED.test(url) || !host) {
 /* --- live count from the page ------------------------------------------- */
 /* The content script owns the current issue list, so ask it. It will not
  * answer on a page where it never loaded, which is not an error. */
-if (host && !BLOCKED.test(url) && tab?.id != null) {
+/* Deliberately a function, called at the bottom of this file and never
+ * awaited. Every `await` up here is module evaluation, and the change
+ * handlers further down are not attached until it finishes -- so a wait of
+ * nearly a second, which is what askUntilReady costs on a freshly injected
+ * tab, left the popup looking live while its controls did nothing: untick
+ * "on this site" in that window and the tick flipped with nothing saved.
+ * The count fills itself in whenever the answer arrives. */
+async function showLiveCount() {
   /* Chrome injects content scripts only as pages load, so a tab that was
    * already open when the extension was installed or reloaded has none. Rather
    * than send the user off to reload it, put the engine there: opening this
@@ -152,12 +159,15 @@ if (host && !BLOCKED.test(url) && tab?.id != null) {
 }
 
 /* --- hotkey ------------------------------------------------------------- */
-try {
-  const commands = await chrome.commands.getAll();
-  const rewrite = commands.find((c) => c.name === 'rewrite-selection');
-  if (rewrite?.shortcut) el.hotkey.textContent = rewrite.shortcut;
-  else el.hotkey.textContent = 'not set';
-} catch { /* leave the default label */ }
+
+async function showHotkey() {
+  try {
+    const commands = await chrome.commands.getAll();
+    const rewrite = commands.find((c) => c.name === 'rewrite-selection');
+    if (rewrite?.shortcut) el.hotkey.textContent = rewrite.shortcut;
+    else el.hotkey.textContent = 'not set';
+  } catch { /* leave the default label */ }
+}
 
 /* --- handlers ----------------------------------------------------------- */
 
@@ -189,3 +199,9 @@ el.shortcuts.addEventListener('click', () => {
   chrome.tabs.create({ url: 'chrome://extensions/shortcuts' });
   window.close();
 });
+
+/* --- the slow questions ------------------------------------------------- */
+/* Last, and not awaited: everything above is in place and working before the
+ * popup starts waiting on the page or on the browser. */
+if (host && !BLOCKED.test(url) && tab?.id != null) void showLiveCount();
+void showHotkey();

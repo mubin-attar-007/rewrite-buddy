@@ -26,7 +26,8 @@ const MANIFEST = JSON.parse(
 async function open({ url = 'https://example.com/page', settings = {},
                       status = { ok: true, enabled: true, attached: true, issues: 3 },
                       statusThrows = false, injectFails = false,
-                      warmUpAsks = 0, shortcut = 'Ctrl+Shift+K' } = {}) {
+                      warmUpAsks = 0, shortcut = 'Ctrl+Shift+K',
+                      onReady = null } = {}) {
   const dom = new JSDOM(HTML, { url: 'chrome-extension://test/popup/popup.html' });
   globalThis.window = dom.window;
   globalThis.document = dom.window.document;
@@ -77,7 +78,11 @@ async function open({ url = 'https://example.com/page', settings = {},
   };
 
   await import(`../extension/popup/popup.js?v=${++bust}`);
-  await new Promise((r) => setTimeout(r, 25));
+  if (onReady) onReady((id) => dom.window.document.getElementById(id), dom);
+  /* The live-count probe is deliberately not awaited by the module -- see
+   * showLiveCount -- so importing no longer waits for it. Give it room: each
+   * not-ready answer costs an 80ms sleep before the next ask. */
+  await new Promise((r) => setTimeout(r, 40 + warmUpAsks * 90));
   const $ = (id) => dom.window.document.getElementById(id);
   return { dom, $, store, opened, injected, asks, isClosed: () => closed };
 }
@@ -239,6 +244,32 @@ console.log('\n== the live count comes from the page ==');
     asks.length >= 4, `asked ${asks.length} times`);
   check('and then shows the real count, not the empty one',
     $('count').textContent === '4 suggestions', $('count').textContent);
+}
+{
+  /* Waiting for that answer must not cost the user the controls. The probe can
+     spend the best part of a second asking, and it used to do so during module
+     evaluation -- above every addEventListener in the file -- so the popup sat
+     there looking live with no handlers attached. Unticking "on this site" in
+     that window flipped the tick and saved nothing. */
+  let live = null;
+  const { $, store } = await open({
+    warmUpAsks: 8, url: 'https://example.com/',
+    status: { ok: true, enabled: true, attached: true, issues: 2 },
+    onReady: ($$, dom) => {
+      // Fired the moment the module has been imported, before the probe can
+      // possibly have settled: 8 not-ready answers is 640ms of sleeping.
+      $$('site').checked = false;
+      $$('site').dispatchEvent(new dom.window.Event('change'));
+      live = $$('count').textContent;
+    },
+  });
+  check('the per-site switch works while the count is still being fetched',
+    (store.settings?.liveDisabledSites || []).includes('example.com'),
+    JSON.stringify(store.settings));
+  check('and the switch was clicked before the count had arrived',
+    live === '' || live === null, JSON.stringify(live));
+  check('the count still arrives afterwards',
+    $('count').textContent === '2 suggestions', $('count').textContent);
 }
 {
   // A page nothing may be injected into -- the browser's own, a PDF viewer -- is

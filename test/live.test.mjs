@@ -8,6 +8,7 @@
  */
 import { JSDOM } from 'jsdom';
 import fs from 'node:fs';
+import { WORDS, WORD_COUNT } from '../extension/background/dictionary.js';
 
 const RULES = fs.readFileSync(new URL('../extension/content/rules.js', import.meta.url), 'utf8');
 const CHECKER = fs.readFileSync(new URL('../extension/content/checker.js', import.meta.url), 'utf8');
@@ -24,11 +25,22 @@ function check(name, cond, extra = '') {
 
 function boot(bodyHtml, {
   settings = {}, dictionary = null, dictionaryCount = undefined, workerFails = false,
+  url = 'https://example.test/', parentHost = null, dictionaryDelay = 0,
+  getDelays = null,
 } = {}) {
   const dom = new JSDOM(`<!DOCTYPE html><body>${bodyHtml}</body>`, {
-    runScripts: 'outside-only', pretendToBeVisual: true, url: 'https://example.test/',
+    runScripts: 'outside-only', pretendToBeVisual: true, url,
   });
   const { window } = dom;
+
+  /* A frame whose own hostname is empty -- about:blank, which is where the
+     classic iframe editors put their editable body -- has to find out where it
+     is from an ancestor. */
+  if (parentHost) {
+    const ancestor = { location: { hostname: parentHost } };
+    ancestor.parent = ancestor;
+    Object.defineProperty(window, 'parent', { value: ancestor, configurable: true });
+  }
 
   const shadows = [];
   const realAttach = window.Element.prototype.attachShadow;
@@ -39,22 +51,34 @@ function boot(bodyHtml, {
   };
 
   const changeListeners = [];
+  const messageListeners = [];
   const store = { settings: { ...settings } };
   const asked = [];
+  let getCall = 0;
   window.chrome = {
     runtime: {
       sendMessage: async (msg) => {
         asked.push(msg);
         if (workerFails) throw new Error('no receiving end');
         if (msg?.type === 'rewrite-buddy:dictionary') {
+          if (dictionaryDelay) await new Promise((r) => setTimeout(r, dictionaryDelay));
           return { ok: true, words: dictionary || '', count: dictionaryCount };
         }
         return { ok: true };
       },
+      onMessage: { addListener: (f) => messageListeners.push(f) },
     },
     storage: {
       local: {
-        get: (_k) => Promise.resolve({ settings: store.settings }),
+        get: async (_k) => {
+          /* Replies can come back in an order the requests did not go out in.
+             A per-call delay makes that deterministic. */
+          const wait = getDelays ? (getDelays[getCall] ?? 0) : 0;
+          getCall += 1;
+          const snapshot = { settings: store.settings };
+          if (wait) await new Promise((r) => setTimeout(r, wait));
+          return snapshot;
+        },
         set: (patch) => { Object.assign(store, patch); return Promise.resolve(); },
       },
       onChanged: { addListener: (f) => changeListeners.push(f) },
@@ -65,7 +89,14 @@ function boot(bodyHtml, {
   window.eval(CHECKER);
   window.eval(UNDERLINE);
   window.eval(LIVE);
-  return { dom, window, shadows, changeListeners, store, asked };
+
+  /* Ask the frame what it is seeing, exactly as the popup does -- through the
+     real message listener, not a test-only back door. */
+  const status = () => new Promise((resolve) => {
+    if (!messageListeners.length) { resolve(null); return; }
+    for (const f of messageListeners) f({ type: 'rewrite-buddy:status' }, {}, resolve);
+  });
+  return { dom, window, shadows, changeListeners, store, asked, status };
 }
 
 console.log('\n== offset fidelity: checked text maps back to the right DOM range ==');
@@ -778,13 +809,18 @@ console.log('\n== running the content scripts twice in one frame is harmless =='
      rest of the page's life. */
   const FILES = JSON.parse(
     fs.readFileSync(new URL('../extension/manifest.json', import.meta.url), 'utf8'))
-    .content_scripts.flatMap((f) => f.js)
-    .filter((f) => !f.endsWith('content.js'));
+    .content_scripts.flatMap((f) => f.js);
   const dom = new JSDOM('<!DOCTYPE html><body><textarea id="t">teh cat sat</textarea></body>',
     { runScripts: 'outside-only', pretendToBeVisual: true, url: 'https://example.test/' });
   const { window: w } = dom;
   w.chrome = {
-    runtime: { sendMessage: async () => ({ ok: true, words: '00cat 01sat 02the', count: 3 }) },
+    runtime: {
+      sendMessage: async () => ({ ok: true, words: '00cat 01sat 02the', count: 3 }),
+      /* content.js registers a message listener at the end of its IIFE and was
+         excluded from this test for want of one -- which meant its own
+         re-entry guard, the oldest in the extension, was never checked. */
+      onMessage: { addListener: () => {} },
+    },
     storage: {
       local: { get: async () => ({ settings: {} }), set: async () => {} },
       onChanged: { addListener: () => {} },
@@ -807,12 +843,186 @@ console.log('\n== running the content scripts twice in one frame is harmless =='
   check('so the word list survives it', w.__rbChecker.hasDictionary() === true);
   check('and the same live driver', w.__rbLiveApi === firstLive);
   /* Every one of them, by name, so a module added later is not quietly left
-     without a guard. live.js uses a flag of its own rather than its api. */
+     without a guard. Matching the guard's shape alone was not enough: it has
+     to name the same flag the file goes on to set, and come before it, or the
+     file can still run its second pass before deciding not to. */
   for (const f of FILES) {
-    const src = fs.readFileSync(new URL(`../extension/${f}`, import.meta.url), 'utf8');
+    const text = fs.readFileSync(new URL(`../extension/${f}`, import.meta.url), 'utf8');
+    const guard = text.match(/if \(window\.(__\w+)\) return;/);
+    const flag = guard && guard[1];
+    // Most modules claim the flag by assigning their API to it; live.js and
+    // content.js set a plain true. Either counts.
+    const setsAt = flag ? text.indexOf(`window.${flag} =`) : -1;
     check(`${f.split('/').pop()} refuses to run twice`,
-      /if \(window\.__rb\w+\) return;/.test(src), f);
+      !!guard && setsAt > text.indexOf(guard[0]),
+      flag ? `${f} guards ${flag}, sets it at ${setsAt}` : `${f} has no guard`);
   }
+}
+
+console.log('\n== the readiness answer the popup waits for ==');
+{
+  /* The popup asks this frame what it is seeing and stops asking at the first
+     answer that says it is ready. Every way that answer can be premature is a
+     green "no suggestions" over a page full of mistakes. */
+  const a = boot('<textarea id="t">teh cat sat on teh mat</textarea>',
+    { dictionary: null });
+  const api = a.window.__rbLiveApi;
+  const ta = a.window.document.getElementById('t');
+  await tick(5);
+
+  api.attach({ kind: 'field', el: ta });
+  const during = await a.status();
+  check('not ready while the first check is still pending',
+    during.ready === false, JSON.stringify(during));
+  check('and it does not claim zero suggestions in the meantime',
+    during.issues === 0 && during.ready === false);
+
+  api.runCheck();
+  await tick(10);               // the empty-word-list reply settles
+  const after = await a.status();
+  check('ready once that check has run', after.ready === true, JSON.stringify(after));
+  check('and the count is the real one', after.issues > 0, 'got ' + after.issues);
+
+  /* The case that never became ready: attached at boot, then focus moved on
+     before the debounce elapsed, so no check ever ran. */
+  api.detach();
+  const gone = await a.status();
+  check('a frame with nothing attached is ready, not silent',
+    gone.ready === true, JSON.stringify(gone));
+  check('and says so honestly', gone.attached === false);
+}
+{
+  /* isKnown() says yes to every word while no list is loaded, so a check that
+     beats the word list home finds no misspellings at all. */
+  const WORDS = '08the 18cat 18sat 18on 18mat';
+  const a = boot('<textarea id="t">The cat sat on the zzqqxwv.</textarea>',
+    { dictionary: WORDS, dictionaryCount: 5, dictionaryDelay: 60 });
+  const api = a.window.__rbLiveApi;
+  const ta = a.window.document.getElementById('t');
+  await tick(5);
+  api.attach({ kind: 'field', el: ta });
+  api.runCheck();                       // runs before the list can arrive
+  const early = await a.status();
+  check('not ready while the word list is still in flight',
+    early.ready === false, JSON.stringify(early));
+  await tick(120);
+  const late = await a.status();
+  check('ready once the list has landed', late.ready === true, JSON.stringify(late));
+  check('and the unknown word is found by then',
+    late.issues > 0, 'got ' + late.issues);
+}
+
+console.log('\n== a settings read that loses the race says nothing ==');
+{
+  /* Two reads in flight; the first one out comes back last. The loser used to
+     return the module default (true) and its caller assigned that to
+     `enabled`, so a site the user had switched off came back on and stayed on. */
+  const a = boot('<textarea id="t">teh cat</textarea>', {
+    settings: { liveDisabledSites: ['example.test'] },
+    getDelays: [80, 0],       // the boot read is overtaken by the second one
+  });
+  /* A settings change lands while the boot read is still in flight. Both read
+     storage; the change's read is the newer one and comes back first. */
+  for (const f of a.changeListeners) {
+    f({ settings: { newValue: a.store.settings } }, 'local');
+  }
+  await tick(140);                            // now the stale boot read returns
+  const st = a.window.__rbLiveApi._state();
+  check('checking stays off for a site in the disabled list',
+    st.enabled === false, JSON.stringify(st));
+  check('and nothing attached itself to the field',
+    st.attachedTag === null, String(st.attachedTag));
+}
+
+console.log('\n== the card never offers a fix and deny it in the same breath ==');
+{
+  const a = boot('<textarea id="t">managmnet xqjvbwkzp</textarea>',
+    { dictionary: WORDS, dictionaryCount: WORD_COUNT });
+  const api = a.window.__rbLiveApi;
+  await tick(5);
+  // The word list is requested on attach, so attach before expecting one.
+  api.attach({ kind: 'field', el: a.window.document.getElementById('t') });
+  /* Long enough for the word list to arrive AND for the focus-debounce check
+     to have run. A check landing while a card is open re-runs positionCard,
+     and jsdom can measure nothing, so it would close the card under us. */
+  await tick(260);
+  const engine = a.window.__rbChecker;
+  if (!engine.hasDictionary()) {
+    check('the word list loaded for the card tests', false, 'no dictionary');
+  } else {
+    /* The shape check() produces for an unknown word it had no budget to
+       search: a message that denies there is a fix, and no fix. */
+    const issue = {
+      type: 'spelling', rule: 'spelling', text: 'managmnet',
+      message: '\u201cmanagmnet\u201d is not in the dictionary.',
+      replacements: [], start: 0, end: 9,
+    };
+    /* Opened from the keyboard, because jsdom measures no layout and a card
+       that cannot be placed is closed again -- the keyboard path anchors to
+       the field instead, which is the same code everywhere else. */
+    const opened = Date.now();
+    api.openCard(issue, true);
+    const openMs = Date.now() - opened;
+    check('the card opens without waiting for the two-edit search',
+      openMs < 60 && issue.replacements.length === 0, `${openMs}ms`);
+    await tick(500);                        // the deferred search runs
+    check('a fix is found when the user actually looks',
+      issue.replacements.includes('management'), JSON.stringify(issue.replacements));
+    check('and the message stops saying there is none',
+      issue.message === 'Spelling: \u201cmanagement\u201d', issue.message);
+    check('and the card now shows it',
+      a.window.__rbLiveApi._state().hasCard === true);
+
+    /* A word with no fix at all must not be searched again on every re-open. */
+    const hopeless = {
+      type: 'spelling', rule: 'spelling', text: 'xqjvbwkzp',
+      message: '\u201cxqjvbwkzp\u201d is not in the dictionary.',
+      replacements: [], start: 10, end: 19,
+    };
+    const first = Date.now();
+    api.openCard(hopeless, true);
+    const firstMs = Date.now() - first;
+    api.closeCard();
+    const again = Date.now();
+    api.openCard(hopeless, true);
+    const againMs = Date.now() - again;
+    api.closeCard();
+    check('a hopeless word is searched once, not once per re-open',
+      hopeless.searched === true && againMs <= Math.max(5, firstMs),
+      `first ${firstMs}ms, again ${againMs}ms`);
+    check('and one search is quick enough not to freeze the tab',
+      firstMs < 60, firstMs + 'ms');
+  }
+}
+
+console.log('\n== an about:blank editor frame still gets checked ==');
+{
+  /* TinyMCE and CKEditor 4 put the editable body in a src-less iframe, which
+     reads its own hostname as the empty string. Refusing outright took live
+     checking off every page that uses one. */
+  const a = boot('<div id="ed" contenteditable>teh cat</div>',
+    { url: 'about:blank', parentHost: 'example.test' });
+  check('the frame runs when an ancestor knows the host',
+    a.window.__rbLive === true, String(a.window.__rbLive));
+  await tick(10);
+  const st = a.window.__rbLiveApi._state();
+  check('and checking is on there', st.enabled === true, JSON.stringify(st));
+
+  const b = boot('<div id="ed" contenteditable>teh cat</div>', {
+    url: 'about:blank', parentHost: 'example.test',
+    settings: { liveDisabledSites: ['example.test'] },
+  });
+  await tick(10);
+  check('the ancestor\'s host is what the per-site switch is matched against',
+    b.window.__rbLiveApi._state().enabled === false);
+  const reply = await b.status();
+  check('and it is the host the popup is told about',
+    reply.host === 'example.test', reply.host);
+
+  const c = boot('<div id="ed" contenteditable>teh cat</div>', { url: 'about:blank' });
+  check('a frame that cannot find out where it is still refuses',
+    c.window.__rbLive === undefined && c.window.__rbLiveApi === undefined,
+    String(c.window.__rbLive));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);
