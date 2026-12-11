@@ -340,6 +340,7 @@ popup/                toolbar popup: per-site switch, dialect, live count
 welcome/              first-run page, driven by the real content modules
 test/                 all of the above against jsdom, plus a real-Chrome geometry pass
 prepare_to_share.py   scans for anything secret before you hand the folder to someone
+desktop/build_exe.py  packages the desktop app into one .exe, and checks no key got in
 ```
 
 A few decisions worth knowing about:
@@ -414,8 +415,8 @@ npm test          # unit tests, then the real-browser pass
 npm run test:unit # jsdom only
 ```
 
-**1,379 checks in total** — 1,103 for the extension in jsdom, 90 in real headless Chrome,
-143 for the desktop app, 43 for the share-safety scanner. None need a network or an
+**1,386 checks in total** — 1,103 for the extension in jsdom, 90 in real headless Chrome,
+150 for the desktop app, 43 for the share-safety scanner. None need a network or an
 API key, and none talk to a model.
 
 | Suite | Checks | What it covers |
@@ -460,7 +461,7 @@ jsdom also has no `document.execCommand`, so the suite exercises the **manual** 
 fallbacks. Chrome takes the `execCommand` path first because it preserves the native undo
 stack. Both matter; only the fallback is covered automatically.
 
-Desktop app (`cd desktop && python run_tests.py`, 143 checks across five suites): prompt parity with the extension
+Desktop app (`cd desktop && python run_tests.py`, 150 checks across five suites): prompt parity with the extension
 proved byte-for-byte against `background/prompts.js`, all three providers against
 stubbed HTTP, the real tkinter panel driven end to end, a genuine synthetic
 `Ctrl+C`/`Ctrl+V` round trip against a live window, and a real Windows hotkey
@@ -526,6 +527,8 @@ If a key has ever left your machine, treat it as burned and
   falls back to copying the result to your clipboard and tells you so.
 - Chrome's built-in AI API is still changing shape; the code tries several known session
   signatures before giving up.
+- **The desktop app is Windows-only.** It uses `RegisterHotKey`, `SendInput` and the
+  Win32 clipboard directly. macOS and Linux would each need their own implementation.
 - **Live underlines are browser-only.** The desktop app does not underline inside other
   Windows applications. That needs per-application UI Automation, a different and much
   larger problem than reading a DOM.

@@ -146,5 +146,47 @@ with tempfile.TemporaryDirectory() as tmp:
     check("atomic save leaves no .tmp file",
           not list(core.config_dir().glob("*.tmp")))
 
+print("\n6. a frozen build looks for .env beside the exe")
+# Getting this wrong fails SILENTLY: PyInstaller unpacks a one-file build into
+# a temp folder and points __file__ there, so a .env the user dropped next to
+# the exe is never found and the app just reports no key.
+import envfile
+
+_real_frozen = getattr(sys, "frozen", None)
+_real_exe = sys.executable
+try:
+    sys.frozen = True
+    sys.executable = str(Path(tempfile.gettempdir()) / "pretend_install" / "RewriteBuddy.exe")
+    want = Path(sys.executable).resolve().parent
+    got = envfile.app_dir()
+    check("frozen: app_dir follows sys.executable, not __file__", got == want, str(got))
+    paths = envfile.search_paths()
+    check("frozen: .env is looked for beside the exe",
+          any(q.parent == want for q in paths), str(paths))
+    # The exe-relative candidates must come FIRST. Path.cwd() is also a
+    # candidate by design -- a user running the exe in a folder should find a
+    # .env there -- and during this test cwd happens to be the source tree, so
+    # asserting "no path touches the source tree" would be asserting the wrong
+    # thing. What matters is that the exe's own folder leads.
+    check("frozen: the exe's folder is the first place checked",
+          paths[0] == want / ".env", str(paths[0]))
+    check("frozen: the exe's parent is the second",
+          paths[1] == want.parent / ".env", str(paths[1]))
+    check("frozen: no candidate comes from __file__'s folder",
+          not any(q.parent == Path(envfile.__file__).resolve().parent
+                  and q.parent != Path.cwd() for q in paths), str(paths))
+finally:
+    sys.executable = _real_exe
+    if _real_frozen is None:
+        if hasattr(sys, "frozen"):
+            del sys.frozen
+    else:
+        sys.frozen = _real_frozen
+
+check("unfrozen: app_dir is this module's folder",
+      envfile.app_dir() == Path(envfile.__file__).resolve().parent)
+check("search_paths never repeats a path",
+      len(envfile.search_paths()) == len(set(envfile.search_paths())))
+
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

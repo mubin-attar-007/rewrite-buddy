@@ -9,9 +9,19 @@ __pycache__/
 *.zip
 .DS_Store
 
-# Local app state
+# Virtual environment. Recreate with:
+#   python -m venv .venv
+#   .venv\Scripts\python.exe -m pip install -r desktop/requirements.txt pyinstaller
+.venv/
+venv/
+
+# Build output and generated artefacts.
 desktop/dist/
 desktop/build/
+# Generated from icons/*.png by build_exe.py -- a trailing comment on a pattern
+# line does NOT work in .gitignore, it becomes part of the pattern.
+desktop/rewrite_buddy.ico
+desktop/rewrite-buddy-doctor.txt
 *.spec
 *.log
 

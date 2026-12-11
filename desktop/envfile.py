@@ -16,6 +16,7 @@ itself. Use mask() for anything a human or a log file will see.
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 # Variable names people actually use, in the order we trust them.
@@ -23,9 +24,29 @@ GEMINI_KEYS = ("GEMINI_API_KEY", "GOOGLE_GEMINI_API_KEY", "GOOGLE_API_KEY", "GEM
 OPENROUTER_KEYS = ("OPENROUTER_API_KEY", "OPEN_ROUTER_API_KEY", "OPENROUTER_KEY")
 
 
+def app_dir() -> Path:
+    """The folder a user would think of as "where the app is".
+
+    Running from source that is this file's folder. Frozen into an exe it is
+    emphatically NOT: PyInstaller unpacks a one-file build into a temporary
+    directory and points __file__ at that, so `__file__`-relative paths look
+    inside a folder that is deleted on exit. A .env the user dropped next to
+    the exe would never be found, and the failure is silent -- the app would
+    just report no key. sys.executable is the exe itself, which is the thing
+    the user actually put somewhere.
+    """
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent
+
+
 def search_paths() -> list[Path]:
-    here = Path(__file__).resolve().parent
-    return [here / ".env", here.parent / ".env", Path.cwd() / ".env"]
+    here = app_dir()
+    seen: list[Path] = []
+    for path in (here / ".env", here.parent / ".env", Path.cwd() / ".env"):
+        if path not in seen:
+            seen.append(path)
+    return seen
 
 
 def parse_env_text(text: str) -> dict[str, str]:

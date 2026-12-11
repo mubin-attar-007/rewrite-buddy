@@ -9,15 +9,43 @@ providers, same behaviour; a test fails if the two ever drift apart.
 
 ## Install
 
+Two ways. Pick one.
+
+### A. The .exe — no Python needed
+
+```
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install -r desktop/requirements.txt pyinstaller
+cd desktop
+..\.venv\Scripts\python.exe build_exe.py --check
+```
+
+Out comes `desktop/dist/RewriteBuddy.exe` — about 20 MB, one file, move it
+anywhere. Python is baked in, so the machine running it needs nothing installed.
+
+`--check` is worth keeping. It greps the finished binary for key-shaped strings
+and inspects the bundle for a stray `.env`, because **a key baked into an exe you
+hand to someone is a leaked key** and nothing about the file would show it.
+
+`build_exe.py --clean` removes the build output.
+
+### B. From source
+
 ```
 pip install -r requirements.txt
 ```
 
-Everything else is Python standard library. No build step.
+Everything else is Python standard library.
+
+Use the `.venv` above rather than your system Python if you can. Not only for
+hygiene: PyInstaller bundles whatever it finds imported, so building from a
+cluttered environment produces a needlessly fat exe.
 
 ## First run
 
-Double-click **`Start Rewrite Buddy.bat`** (runs without a console window).
+Running the **.exe**: just run it. It goes straight to the system tray.
+
+From **source**: double-click `Start Rewrite Buddy.bat` (no console window).
 
 Settings opens automatically on first launch because no API key is set yet:
 
@@ -28,6 +56,28 @@ Settings opens automatically on first launch because no API key is set yet:
 
 The app then lives in the system tray. Right-click the icon for Settings, Pause
 or Quit.
+
+### Where the key is read from
+
+In this order, first one wins:
+
+1. **Settings window** → `%APPDATA%\RewriteBuddy\config.json` — the normal path
+2. A `GEMINI_API_KEY` environment variable
+3. A `.env` file **beside the exe**, then one folder up, then the working directory
+
+The key is never written into the exe, and never copied into `config.json` by
+options 2 or 3 — so it keeps living in exactly one place.
+
+### When it will not work
+
+```
+RewriteBuddy.exe --doctor
+```
+
+Checks dependencies, config, where your key came from (masked), the hotkey, the
+clipboard, and does one real rewrite. The .exe has no console, so it shows the
+report in a dialog **and** saves `rewrite-buddy-doctor.txt` next to itself —
+a report you cannot copy out of a message box is no use in a bug report.
 
 To launch it automatically when you sign in:
 

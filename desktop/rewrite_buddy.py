@@ -22,6 +22,7 @@ from pathlib import Path
 from tkinter import messagebox
 
 import core
+import envfile
 import providers
 import reliability
 import ui
@@ -596,10 +597,56 @@ def doctor() -> int:
     return 0 if ok else 1
 
 
+def _doctor_windowed() -> int:
+    """Run --doctor with no console: save the report and show it in a dialog.
+
+    The file matters as much as the dialog -- a report you cannot copy out of a
+    message box is no use in a bug report.
+    """
+    import contextlib
+    import io as _io
+
+    buffer = _io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(buffer):
+            code = doctor()
+    except Exception as exc:                       # noqa: BLE001 - last resort
+        buffer.write(f"\n--doctor itself failed: {exc!r}\n")
+        code = 1
+
+    report = buffer.getvalue() or "--doctor produced no output."
+    target = envfile.app_dir() / "rewrite-buddy-doctor.txt"
+    saved = ""
+    try:
+        target.write_text(report, encoding="utf-8", errors="replace")
+        saved = f"\n\nSaved to:\n{target}"
+    except OSError as exc:
+        saved = f"\n\n(Could not save the report: {exc})"
+
+    root = tk.Tk()
+    root.withdraw()
+    # Dialogs truncate; the file has the whole thing either way.
+    shown = report if len(report) <= 3000 else report[:3000] + "\n... (truncated)"
+    if code == 0:
+        messagebox.showinfo(APP_TITLE, shown + saved)
+    else:
+        messagebox.showerror(APP_TITLE, shown + saved)
+    root.destroy()
+    return code
+
+
 def main():
     winapi.enable_dpi_awareness()
 
     if "--doctor" in sys.argv or "--check" in sys.argv:
+        # A windowed build has no console at all: sys.stdout is None, print()
+        # silently discards everything, and --doctor would appear to do nothing
+        # whatsoever. Since --doctor exists precisely for the user who cannot
+        # work out why their key is not being found, failing invisibly is the
+        # worst thing it could do. Collect the report and show it instead.
+        if getattr(sys, "frozen", False) and sys.stdout is None:
+            return _doctor_windowed()
+
         # Piped or redirected, Python falls back to the locale encoding, which
         # on Windows mangles any non-ASCII character in the report. --doctor
         # output gets pasted into bug reports, so make it survive the trip.
