@@ -164,6 +164,13 @@ class App:
                 # again: the Ctrl we pressed may have gone in on its own, and a
                 # latched Ctrl affects every app on the machine.
                 winapi.release_modifiers()
+                if winapi.clipboard_sequence() != seq_before:
+                    # SendInput reports how many events it inserted, so a short
+                    # count can still mean a complete Ctrl+C went in and took
+                    # the user's clipboard with it. Put theirs back -- but only
+                    # if something actually moved, because an unconditional
+                    # write here would spend a sequence number for nothing.
+                    self._restore_clipboard(saved)
                 self.root.after(0, lambda: self._notify(
                     "Windows blocked the keystroke -- another program is holding "
                     "input. Try the hotkey again in a moment."))
@@ -254,6 +261,15 @@ class App:
         try:
             if not winapi.set_clipboard_text(saved):
                 self.log.warning("could not put the user's clipboard back")
+            elif self.clipboard_held:
+                # This was a bail-out between two captures, so we still owe the
+                # user the FIRST capture's saved value. Writing just now
+                # advanced the real sequence number; if the watermark does not
+                # move with it, the restore that finally pays that debt will
+                # compare against a stale number, decide the user copied
+                # something of their own, and leave our text on their clipboard
+                # for good.
+                self.clipboard_seq = winapi.clipboard_sequence()
         except Exception:
             self.log.warning("could not put the user's clipboard back", exc_info=True)
 
@@ -424,14 +440,21 @@ class App:
         hwnd = self.target_hwnd
         saved = self.saved_clipboard
         seq = self.clipboard_seq
+        # Hold the capture lock across the paste. _paste spends well over half a
+        # second switching windows and sending Ctrl+V; a hotkey press landing
+        # inside that window used to find clipboard_held already cleared, adopt
+        # our own rewrite as "the user's clipboard", and take the sequence
+        # number past the one _paste checks -- so the genuine original was
+        # never put back. One synthetic-input operation at a time.
+        held = self._busy.acquire(blocking=False)
         # _paste restores it once the rewrite has landed; nothing else should.
         self.saved_clipboard = None
         self.clipboard_held = False
         self._close_panel()
-        threading.Thread(target=self._paste, args=(hwnd, text, saved, seq),
+        threading.Thread(target=self._paste, args=(hwnd, text, saved, seq, held),
                          name="paste", daemon=True).start()
 
-    def _paste(self, hwnd, text, saved, seq=None):
+    def _paste(self, hwnd, text, saved, seq=None, held=False):
         """Put the rewrite back where it came from.
 
         A synthetic Ctrl+V goes wherever Windows focus actually is. Windows can
@@ -441,8 +464,17 @@ class App:
         focused and otherwise leave the text on the clipboard.
         """
         try:
+            # Sample this before writing, not after. winapi empties the
+            # clipboard before it sets anything, so a failed write of our own
+            # advances the sequence number too -- asking afterwards whether the
+            # clipboard moved would always say yes, and the one path whose
+            # whole job is handing the clipboard back would refuse to.
+            ours_still = seq is None or winapi.clipboard_sequence() == seq
             if not winapi.set_clipboard_text(text):
-                self._restore_clipboard(saved, seq)
+                if ours_still:
+                    self._restore_clipboard(saved)
+                else:
+                    self.log.info("clipboard moved on; leaving the user's own copy alone")
                 self.root.after(0, lambda: self._notify("Could not write to the clipboard."))
                 return
             mine = winapi.clipboard_sequence()
@@ -473,12 +505,22 @@ class App:
                     winapi.set_clipboard_text(saved)
         except Exception:
             traceback.print_exc()
+        finally:
+            if held:
+                self._busy.release()
 
-    def copy_only(self, text):
-        winapi.set_clipboard_text(text)
+    def copy_only(self, text) -> bool:
+        """Put the rewrite on the clipboard and leave it there."""
+        if not winapi.set_clipboard_text(text):
+            # Clearing the hold on a write that failed would strand the user:
+            # their own copy is gone (winapi empties before it sets) and
+            # nothing would ever put it back.
+            self._notify("Could not write to the clipboard.")
+            return False
         # The user asked for it on the clipboard; do not undo it.
         self.saved_clipboard = None
         self.clipboard_held = False
+        return True
 
     # ------------------------------- settings --------------------------------
 

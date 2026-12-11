@@ -209,6 +209,139 @@ check("something the user copied in the meantime is not overwritten",
 check("and the decision is logged rather than silent",
       any("moved on" in str(a) for _, a in app.logged), repr(app.logged))
 
+class _FakeRoot:
+    """Tk's after() without Tk. The App queues its notifications through it."""
+
+    def __init__(self):
+        self.queued = []
+
+    def after(self, _delay, fn):
+        self.queued.append(fn)
+
+
+def fake_winapi(app, write=lambda t: True, seq=None, extra=None):
+    """Swap winapi out for the duration of one call, counting sequence moves.
+
+    `write` decides whether a clipboard write succeeds. Every write advances
+    the sequence number whether it succeeds or not, because winapi empties the
+    clipboard before it sets anything -- which is the whole reason the restore
+    decisions below cannot be made after the fact.
+    """
+    state = {"seq": seq if seq is not None else app.clipboard_seq}
+
+    def set_text(text):
+        app.written.append(text)
+        state["seq"] += 1
+        return write(text)
+
+    real = {k: getattr(rewrite_buddy.winapi, k)
+            for k in ("set_clipboard_text", "clipboard_sequence")}
+    for k, v in (extra or {}).items():
+        real[k] = getattr(rewrite_buddy.winapi, k, None)
+    rewrite_buddy.winapi.set_clipboard_text = set_text
+    rewrite_buddy.winapi.clipboard_sequence = lambda: state["seq"]
+    for k, v in (extra or {}).items():
+        setattr(rewrite_buddy.winapi, k, v)
+    return real, state
+
+
+def restore_winapi(real):
+    for k, v in real.items():
+        if v is not None:
+            setattr(rewrite_buddy.winapi, k, v)
+
+
+# A bail-out between two captures writes the first capture back, which advances
+# the real sequence number. The debt to the user is still open at that point, so
+# the watermark the later restore checks has to move with it -- otherwise Esc
+# compares against a stale number, decides the user copied something of their
+# own, and leaves our capture on their clipboard for good.
+app = ClipboardApp()
+real, _ = fake_winapi(app)
+try:
+    app._restore_clipboard("the first capture")   # the over-the-cap bail-out
+    app._dismiss_panel()                          # the user presses Esc
+finally:
+    restore_winapi(real)
+check("a bail-out between two captures does not strand the user's clipboard",
+      app.written == ["the first capture", "the user's own text"], repr(app.written))
+
+# winapi empties the clipboard before it sets anything, so a write of ours that
+# fails advances the sequence number too. Deciding afterwards whether the
+# clipboard "moved on" therefore always said yes -- and the one path whose whole
+# job is handing the clipboard back refused to.
+app = ClipboardApp()
+app.root = _FakeRoot()
+real, _ = fake_winapi(app, write=lambda t: t != "the rewrite")
+try:
+    app._paste(None, "the rewrite", "the user's own text", app.clipboard_seq)
+finally:
+    restore_winapi(real)
+check("a failed write of the rewrite still hands the original back",
+      app.written == ["the rewrite", "the user's own text"], repr(app.written))
+
+# ...but a clipboard the user really did move on from is still left alone.
+app = ClipboardApp()
+app.root = _FakeRoot()
+real, _ = fake_winapi(app, write=lambda t: t != "the rewrite",
+                      seq=ClipboardApp().clipboard_seq + 99)
+try:
+    app._paste(None, "the rewrite", "the user's own text", app.clipboard_seq)
+finally:
+    restore_winapi(real)
+check("unless the user had copied something of their own first",
+      app.written == ["the rewrite"], repr(app.written))
+
+# Copy reported success whatever the clipboard did, and cleared the hold -- so a
+# refused write left the user with nothing on the clipboard and no way back.
+app = ClipboardApp()
+notes = []
+app._notify = lambda m: notes.append(m)
+real, _ = fake_winapi(app, write=lambda t: False)
+try:
+    said_ok = app.copy_only("the rewrite")
+finally:
+    restore_winapi(real)
+check("Copy reports a clipboard write that failed", said_ok is False)
+check("and says so out loud", any("clipboard" in n for n in notes), repr(notes))
+check("and keeps the debt open so the original can still come back",
+      app.clipboard_held is True and app.saved_clipboard == "the user's own text")
+
+# A hotkey press landing inside the paste used to find clipboard_held already
+# cleared, adopt our own rewrite as "the user's clipboard", and send a Ctrl+C
+# that took the sequence number past the one _paste checks.
+app = ClipboardApp()
+app.root = _FakeRoot()
+app.target_hwnd = 4242
+app._busy = threading.Lock()
+app.original_text = None
+real, _ = fake_winapi(app, extra={
+    "focus_window": lambda h: True,
+    "get_foreground_window": lambda: 4242,
+    "release_modifiers": lambda: None,
+    "send_ctrl": lambda k: True,
+    "get_clipboard_text": lambda: "whatever is there now",
+    "window_title": lambda h: "Notepad",
+})
+try:
+    app.accept("the rewrite")
+    check("accept() takes the input lock before the paste starts",
+          app._busy.locked() is True)
+    before = list(app.written)
+    app._hotkey_work()                 # the interloping hotkey press
+    check("so a hotkey press during the paste does nothing at all",
+          app.written == before and app.original_text is None, repr(app.written))
+    for _ in range(200):
+        if not app._busy.locked():
+            break
+        time.sleep(0.02)
+    check("and the lock is released once the paste is done",
+          app._busy.locked() is False)
+finally:
+    restore_winapi(real)
+check("the rewrite was pasted and the original put back",
+      app.written == ["the rewrite", "the user's own text"], repr(app.written))
+
 src = open(rewrite_buddy.__file__, encoding="utf-8").read()
 check("a second press keeps the first saved value",
       "if not self.clipboard_held:\n                self.saved_clipboard = saved" in src)
@@ -219,11 +352,24 @@ check("and the rewrite is left on the clipboard when it did not",
 check("the copy timeout is the message that mentions administrator mode",
       "blocks keystrokes into it" in src and
       src.index("Nothing was copied") > src.index("another program is holding"))
-check("the too-long and no-text bail-outs both restore it",
-      src.count("self._restore_clipboard(saved)") >= 3, str(src.count("self._restore_clipboard(saved)")))
+work_body = src.split("    def _hotkey_work(self):")[1].split("\n    def ")[0]
+check("every bail-out in the capture restores the clipboard",
+      work_body.count("self._restore_clipboard(saved)") == 4,
+      str(work_body.count("self._restore_clipboard(saved)")))
+check("including the refused keystroke, which may still have copied",
+      "if winapi.clipboard_sequence() != seq_before:" in work_body
+      and work_body.index("if winapi.clipboard_sequence() != seq_before:")
+          < work_body.index("another program is holding"))
+# Scoped to accept()'s own body. str.index finds the FIRST occurrence in the
+# file, and all three of these strings appear earlier -- in __init__ and in
+# _open_panel -- so indexing the whole file was a check that passed even with
+# accept() deleted outright.
+accept_body = src.split("    def accept(self, text):")[1].split("\n    def ")[0]
 check("accept() hands the saved value to the paste thread and clears the hold",
-      "self.saved_clipboard = None" in src and "self.clipboard_held = False" in src
-      and src.index("self.clipboard_held = False") < src.index("self._close_panel()"))
+      "self.saved_clipboard = None" in accept_body
+      and "args=(hwnd, text, saved, seq" in accept_body
+      and accept_body.index("self.clipboard_held = False")
+          < accept_body.index("self._close_panel()"))
 check("the restore is skipped when the clipboard has moved on",
       "winapi.clipboard_sequence() != seq" in src)
 

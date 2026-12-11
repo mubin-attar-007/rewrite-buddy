@@ -286,7 +286,11 @@ class RewritePanel:
 
     def _copy(self):
         if self._result:
-            self.callbacks["copy"](self._result)
+            # Only say "Copied" if it was. The clipboard can refuse a write --
+            # another process holding it open, say -- and a button that claims
+            # success regardless sends the user off to paste nothing.
+            if self.callbacks["copy"](self._result) is False:
+                return
             self.btn_copy.configure(text="Copied")
             self.win.after(1200, lambda: self._destroyed or self.btn_copy.configure(text="Copy"))
 
