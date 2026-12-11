@@ -682,12 +682,47 @@
 
   /* -------------------------------- lifecycle ----------------------------- */
 
+  /* ----------------------------- the word list ---------------------------- */
+
+  /* Asked for once per frame, the first time somebody puts a caret in a text
+   * box here. Until it arrives the checker runs on its built-in typo table,
+   * so the field works immediately and simply gets better a moment later.
+   * Frames nobody types in never pay for it at all, which is the point of
+   * keeping it in the service worker rather than in a content script.
+   */
+  let dictionaryAsked = false;
+
+  function requestDictionary() {
+    const engine = checker();
+    if (dictionaryAsked || !engine || engine.hasDictionary()) return;
+    dictionaryAsked = true;
+    (async () => {
+      let words = '';
+      let count;
+      try {
+        const reply = await chrome.runtime.sendMessage({ type: 'rewrite-buddy:dictionary' });
+        words = reply?.words || '';
+        count = reply?.count;
+      } catch {
+        /* The worker was asleep or the extension was reloaded under us. The
+         * typo table still works, so there is nothing to tell the user. */
+        dictionaryAsked = false;
+        return;
+      }
+      if (!words || !engine.loadDictionary(words, count)) return;
+      // Re-check what is already on screen, so underlines appear for the text
+      // the user had typed before the list landed.
+      if (attached) runCheck();
+    })();
+  }
+
   function attach(t) {
     if (attached && attached.el === t.el) return;
     detach();
     attached = t;
     t.el.addEventListener('input', onInput, true);
     t.el.addEventListener('scroll', scheduleDraw, true);
+    requestDictionary();
     scheduleCheck(DEBOUNCE_FOCUS);
   }
 

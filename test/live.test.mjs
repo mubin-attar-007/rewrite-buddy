@@ -22,7 +22,7 @@ function check(name, cond, extra = '') {
   else { fail++; console.log('  FAIL  ' + name + (extra ? '  <- ' + extra : '')); }
 }
 
-function boot(bodyHtml, { settings = {} } = {}) {
+function boot(bodyHtml, { settings = {}, dictionary = null, workerFails = false } = {}) {
   const dom = new JSDOM(`<!DOCTYPE html><body>${bodyHtml}</body>`, {
     runScripts: 'outside-only', pretendToBeVisual: true, url: 'https://example.test/',
   });
@@ -38,7 +38,16 @@ function boot(bodyHtml, { settings = {} } = {}) {
 
   const changeListeners = [];
   const store = { settings: { ...settings } };
+  const asked = [];
   window.chrome = {
+    runtime: {
+      sendMessage: async (msg) => {
+        asked.push(msg);
+        if (workerFails) throw new Error('no receiving end');
+        if (msg?.type === 'rewrite-buddy:dictionary') return { ok: true, words: dictionary || '' };
+        return { ok: true };
+      },
+    },
     storage: {
       local: {
         get: (_k) => Promise.resolve({ settings: store.settings }),
@@ -52,7 +61,7 @@ function boot(bodyHtml, { settings = {} } = {}) {
   window.eval(CHECKER);
   window.eval(UNDERLINE);
   window.eval(LIVE);
-  return { dom, window, shadows, changeListeners, store };
+  return { dom, window, shadows, changeListeners, store, asked };
 }
 
 console.log('\n== offset fidelity: checked text maps back to the right DOM range ==');
@@ -542,6 +551,72 @@ console.log('\n== teardown leaves no trace ==');
     window.document.querySelector('[data-rb-mirror]') === null);
   check('no suggestion card is left behind',
     window.document.querySelector('[data-rb-card]') === null);
+}
+
+console.log('\n== the word list is fetched from the worker, once, on demand ==');
+{
+  /* A tiny stand-in list in the real packed format: "cat", "sat", "the".
+   * Using a real one here would make this test about the real dictionary. */
+  const WORDS = '00cat 01sat 02the';
+  const { window, asked } = boot('<textarea id="t">teh cat sat</textarea>',
+                                 { dictionary: WORDS });
+  const api = window.__rbLiveApi;
+  const engine = window.__rbChecker;
+  const ta = window.document.getElementById('t');
+  await tick();
+  check('nothing is asked for before anybody types anywhere',
+    asked.filter((m) => m.type === 'rewrite-buddy:dictionary').length === 0,
+    JSON.stringify(asked));
+  check('and the checker has no word list yet', engine.hasDictionary() === false);
+
+  api.attach({ kind: 'field', el: ta });
+  await tick(30);
+  const requests = asked.filter((m) => m.type === 'rewrite-buddy:dictionary');
+  check('focusing a field asks the worker for it', requests.length === 1,
+    JSON.stringify(asked));
+  check('the checker loaded what came back', engine.hasDictionary() === true);
+  check('the words really arrived', engine.isKnown('cat') && !engine.isKnown('zzqq'));
+
+  api.detach();
+  api.attach({ kind: 'field', el: ta });
+  await tick(30);
+  check('a second field does not ask again',
+    asked.filter((m) => m.type === 'rewrite-buddy:dictionary').length === 1);
+}
+{
+  /* The list landing has to repaint what is already on screen, or the user
+   * stares at text they typed a moment ago with no underlines on it.
+   *
+   * The unknown word goes last on purpose. Put first, it would sit under the
+   * "capitalise the first letter" suggestion, and because one span only ever
+   * carries one issue the count would stay at 1 while the underline silently
+   * changed colour -- a true repaint that this test could not see. */
+  const WORDS = '00cat 01sat 02the';
+  const { window } = boot('<textarea id="t">the cat sat zzqqx</textarea>',
+                          { dictionary: WORDS });
+  const api = window.__rbLiveApi;
+  const ta = window.document.getElementById('t');
+  await tick();
+  api.attach({ kind: 'field', el: ta });
+  api.runCheck();
+  const before = api._state().issueCount;
+  await tick(40);
+  check('text already typed is re-checked once the list lands',
+    api._state().issueCount > before, `${before} -> ${api._state().issueCount}`);
+}
+{
+  const { window, asked } = boot('<textarea id="t">teh cat sat</textarea>',
+                                 { workerFails: true });
+  const api = window.__rbLiveApi;
+  const ta = window.document.getElementById('t');
+  await tick();
+  api.attach({ kind: 'field', el: ta });
+  api.runCheck();
+  await tick(30);
+  check('a sleeping worker is not an error the user sees',
+    asked.length >= 1 && api._state().attachedTag !== null);
+  check('and the typo table still catches what it can',
+    api._state().issueCount >= 1, String(api._state().issueCount));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

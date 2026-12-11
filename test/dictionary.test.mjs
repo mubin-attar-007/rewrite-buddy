@@ -1,0 +1,250 @@
+/* Tests for dictionary-backed spell checking.
+ *
+ * checker.test.mjs deliberately runs with no word list loaded, which proves
+ * the fallback path. This suite loads the real generated list and holds it to
+ * the same bar the rest of the checker is held to: PRECISION. A wrong
+ * underline is worse than a missed one, so section 4 -- the things that must
+ * never be flagged -- is the one that matters.
+ */
+import fs from 'node:fs';
+import { JSDOM } from 'jsdom';
+import { WORDS, WORD_COUNT } from '../extension/background/dictionary.js';
+
+const read = (p) => fs.readFileSync(new URL(p, import.meta.url), 'utf8');
+const dom = new JSDOM('<!DOCTYPE html><body>', { runScripts: 'outside-only' });
+dom.window.eval(read('../extension/content/rules.js'));
+dom.window.eval(read('../extension/content/phrases.js'));
+dom.window.eval(read('../extension/content/checker.js'));
+const engine = dom.window.__rbChecker;
+const { check, isKnown, suggest, edits1, SPELLING } = engine;
+
+let pass = 0, fail = 0;
+const ok = (name, cond, extra = '') => {
+  if (cond) { pass++; console.log('  PASS  ' + name); }
+  else { fail++; console.log('  FAIL  ' + name + (extra ? '  <- ' + extra : '')); }
+};
+/** The words this text gets underlined as misspelled. */
+const misspelled = (text) => check(text).filter((i) => i.type === 'spelling').map((i) => i.text);
+const names = (list) => list.join(' ');
+
+console.log('\n1. before the word list arrives');
+ok('reports no dictionary', engine.hasDictionary() === false);
+ok('the typo table still works', misspelled('teh cat').includes('teh'));
+ok('an unknown word is left alone', misspelled('cloes call').length === 0,
+   names(misspelled('cloes call')));
+ok('isKnown claims nothing it cannot know', isKnown('qqzzqq') === true);
+ok('suggest offers nothing', suggest('cloes').length === 0);
+
+console.log('\n2. loading the word list');
+const loadStart = Date.now();
+const loaded = engine.loadDictionary(WORDS);
+const loadMs = Date.now() - loadStart;
+ok(`decodes all ${WORD_COUNT} words (${loadMs}ms)`, loaded === WORD_COUNT, String(loaded));
+ok('now reports a dictionary', engine.hasDictionary() === true);
+ok('built in under a second, once per frame', loadMs < 1000, `${loadMs}ms`);
+ok('ignores rubbish instead of throwing', engine.loadDictionary('') === 0);
+ok('a bad payload leaves the real list in place', engine.hasDictionary() === true);
+engine.loadDictionary(WORDS);
+
+console.log('\n3. the list knows English');
+for (const [label, list] of [
+  ['everyday', 'the quick brown fox jumps over lazy dog because although enough'],
+  ['inflections', 'durations fallbacks positivity jitters running hoped cities activities'],
+  ['British', 'colour favourite centre realise organisation defence jewellery cheque tyre kerb paediatric aeroplane manoeuvre'],
+  ['modern', 'dataset checkbox onboarding webhook config dropdown frontend namespace timezone tooltip plugin url wifi emoji podcast workflow'],
+]) {
+  const words = list.split(' ');
+  const missing = words.filter((w) => !isKnown(w));
+  ok(`${label}: all ${words.length} known`, missing.length === 0, names(missing));
+}
+
+console.log('\n4. the list does NOT know typos');
+{
+  const typos = ('cloes wahts daeal brownei quik sucessful performence buisness '
+    + 'acommodate mispell paralell neccesary enviroment helpfull writting '
+    + 'recieved seperate definately occuring thier freind wierd').split(' ');
+  const wrong = typos.filter((w) => isKnown(w));
+  ok(`all ${typos.length} stay unknown`, wrong.length === 0, names(wrong));
+}
+{
+  /* Every entry in the typo table must still be caught. Eight of its keys are
+   * real English words the table corrects anyway on purpose ("defiantly" for
+   * "definitely", "wont" for "won't"); those are flagged by the table itself,
+   * not by the word list, so they are expected to be known here. */
+  const keys = Object.keys(SPELLING).filter((k) => /^[a-z]+$/.test(k));
+  const realWords = new Set(['defiantly', 'calender', 'publically', 'wether',
+                             'cant', 'wont', 'lets', 'whats']);
+  const leaked = keys.filter((k) => isKnown(k) && !realWords.has(k));
+  ok(`${keys.length} typo-table keys, none wrongly in the word list`,
+     leaked.length === 0, names(leaked));
+  const stillCaught = [...realWords].filter((w) => !misspelled(`i ${w} go`).includes(w)
+                                                && !check(`i ${w} go`).some((i) => i.text === w));
+  ok('the real-word entries are still caught by the table',
+     stillCaught.length === 0, names(stillCaught));
+}
+
+console.log('\n5. what it flags');
+{
+  const text = 'teh quick brownie isnt the cloes call wahts the daeal';
+  const got = check(text).map((i) => i.text);
+  for (const word of ['teh', 'isnt', 'cloes', 'wahts', 'daeal']) {
+    ok(`flags "${word}"`, got.includes(word), names(got));
+  }
+  ok('does not flag the real word "brownie"', !got.includes('brownie'));
+  ok('exactly five problems, not more', check(text).length === 5, String(check(text).length));
+}
+ok('an unknown word with no suggestion is still reported',
+   misspelled('this zzxqw thing').includes('zzxqw'));
+ok('says plainly when it has no suggestion',
+   check('this zzxqw thing').some((i) => /not in the dictionary/.test(i.message)));
+
+console.log('\n6. what it must NOT flag (precision)');
+const mustNotFlag = [
+  ['a name', 'Dana will call Rajesh tomorrow.', ['Dana', 'Rajesh']],
+  ['a company', 'We moved to Figma and Linear.', ['Figma', 'Linear']],
+  ['a capitalised unknown word', 'Ask Zyxwv about it.', ['Zyxwv']],
+  ['an acronym', 'The NASA and ESA teams met.', ['NASA', 'ESA']],
+  ['an all-caps word', 'This is URGENT and IMPORTANT.', ['URGENT', 'IMPORTANT']],
+  ['camelCase', 'Call getUserName on the object.', ['getUserName']],
+  ['snake_case', 'Set max_retry_count to three.', ['max_retry_count', 'retry']],
+  ['a word with a digit', 'Upgrade to h264 and covid19 rules.', ['h264', 'covid19']],
+  ['a dotted identifier', 'Open config.yaml and read it.', ['yaml']],
+  ['a path', 'It lives in src/zzqq/main and nowhere else.', ['zzqq']],
+  ['a url', 'See https://example.com/zzqq/teh for more.', ['zzqq', 'teh']],
+  ['an email', 'Write to zzqq@example.com about it.', ['zzqq']],
+  ['a handle', 'Ask @zzqqperson or #zzqqtag about it.', ['zzqqperson', 'zzqqtag']],
+  ['code in backticks', 'Run `zzqq --teh` to start it.', ['zzqq', 'teh']],
+  ['an accented word', 'We met at the café with a naïve plan.', ['café', 'caf', 'naïve']],
+  ['another script', 'The sign read Привет and 日本語 there.', ['Привет']],
+  ['a stretched word', 'that was sooooo good and ahhhh nice', ['sooooo', 'ahhhh']],
+  ['a two-letter word', 'go to ok ux qa now', ['ux', 'qa']],
+  ['a hyphenated compound', 'It is a well-known best-practice thing.', ['well', 'known', 'practice']],
+  ['a possessive', "That is the workflow's owner and Dana's plan.", ['workflow', 'Dana']],
+  ['a contraction', "They can't and won't, so you're on your own.", ["can't", "won't", "you're"]],
+  ['a plural possessive', "The owners' meeting ran long.", ['owners']],
+];
+for (const [label, text, words] of mustNotFlag) {
+  const got = misspelled(text);
+  const hit = words.filter((w) => got.includes(w));
+  ok(`${label}: ${JSON.stringify(text.slice(0, 44))}`, hit.length === 0,
+     `flagged ${names(hit)} (all: ${names(got)})`);
+}
+ok('the personal dictionary silences a word',
+   !check('my zzxqw is fine', { dictionary: ['zzxqw'] }).some((i) => i.text === 'zzxqw'));
+ok('turning spelling off silences the whole pass',
+   check('cloes daeal zzxqw', { disabledRules: ['spelling'] })
+     .every((i) => i.type !== 'spelling'));
+
+console.log('\n7. suggestions');
+const first = (word) => suggest(word)[0];
+for (const [typo, want] of [
+  ['cloes', 'close'], ['daeal', 'deal'], ['quik', 'quick'], ['adress', 'address'],
+  ['mispell', 'misspell'], ['enviroment', 'environment'], ['paralell', 'parallel'],
+  ['neccesary', 'necessary'], ['sucessfull', 'successful'], ['acheive', 'achieve'],
+  ['helpfull', 'helpful'], ['occassionaly', 'occasionally'], ['performence', 'performance'],
+]) {
+  ok(`"${typo}" -> "${want}"`, first(typo) === want, String(first(typo)));
+}
+ok('a known typo outranks a word the corpus happens to hold',
+   first('wahts') === "what's", String(first('wahts')));
+ok('a direct hit beats a typo-of-a-typo',
+   first('seperate') === 'separate', String(first('seperate')));
+ok('a rare word does not outrank a common one',
+   suggest('daeal').indexOf('deal') === 0, names(suggest('daeal')));
+ok('at most three suggestions', suggest('cloes').length <= 3);
+ok('a capitalised typo is left to the typo table, which keeps its case',
+   check('Teh door')[0]?.replacements?.[0] === 'The',
+   String(check('Teh door')[0]?.replacements?.[0]));
+ok('and a capitalised unknown word is not flagged at all',
+   !misspelled('Cloes the door').includes('Cloes'));
+ok('no suggestion is ever the word itself', !suggest('cloes').includes('cloes'));
+ok('edits1 is symmetric for a transposition', edits1('ab').has('ba'));
+ok('edits1 covers a deletion', edits1('abc').has('ab'));
+ok('edits1 covers an insertion', edits1('ab').has('axb'));
+ok('edits1 covers a replacement', edits1('ab').has('xb'));
+
+console.log('\n8. text that is not English');
+{
+  const french = 'Je voudrais vous remercier pour votre message et pour tout '
+    + 'le travail accompli pendant cette periode difficile mais nous devons '
+    + 'maintenant avancer ensemble vers une nouvelle etape importante pour '
+    + 'notre equipe et nos clients fideles partout dans le monde entier.';
+  const got = misspelled(french);
+  ok(`a French paragraph is left alone (${got.length} flagged)`, got.length === 0, names(got));
+  const typoHeavy = 'teh quick brownie isnt the cloes call wahts the daeal';
+  ok('but badly typed English is not', misspelled(typoHeavy).length >= 4);
+  ok('a short line with several typos is still checked',
+     misspelled('cloes daeal quik').length === 3,
+     names(misspelled('cloes daeal quik')));
+}
+
+console.log('\n9. it stays fast enough to run on a keystroke');
+{
+  const prose = 'The quick brown fox jumps over the lazy dog and then writes '
+    + 'a long considered email about the quarterly roadmap. ';
+  for (const [label, text, budget] of [
+    ['2k of clean prose', prose.repeat(20), 150],
+    ['2k of prose with typos', (prose + 'cloes daeal wahts quik. ').repeat(20), 400],
+  ]) {
+    const started = Date.now();
+    check(text);
+    const ms = Date.now() - started;
+    ok(`${label} in ${ms}ms (budget ${budget}ms)`, ms < budget, `${ms}ms`);
+  }
+}
+
+console.log('\n10. surviving the trip from the worker to a frame');
+{
+  /* chrome.runtime.sendMessage serialises the reply, so the word list makes a
+   * round trip through JSON on its way to each frame. This cannot be driven
+   * for real here -- Chrome refuses to load an unpacked extension under
+   * automation -- so what is checked is the part that would break if it were
+   * going to: that a payload this size survives the encoding intact, and
+   * quickly enough not to be felt. */
+  const started = Date.now();
+  const delivered = JSON.parse(JSON.stringify({ ok: true, words: WORDS })).words;
+  const ms = Date.now() - started;
+  ok(`a ${(WORDS.length / 1048576).toFixed(2)}MB payload survives JSON intact`,
+     delivered === WORDS);
+  ok(`serialised and parsed in ${ms}ms`, ms < 500, `${ms}ms`);
+  const fresh = new JSDOM('<!DOCTYPE html><body>', { runScripts: 'outside-only' });
+  fresh.window.eval(read('../extension/content/rules.js'));
+  fresh.window.eval(read('../extension/content/phrases.js'));
+  fresh.window.eval(read('../extension/content/checker.js'));
+  ok('and the far end decodes every word of it',
+     fresh.window.__rbChecker.loadDictionary(delivered) === WORD_COUNT);
+  /* A half-delivered list is the dangerous case: every word missing from it
+   * becomes an underline under a correctly spelled word. So the count travels
+   * with the list and is checked. */
+  ok('a truncated payload is refused rather than half-loaded',
+     fresh.window.__rbChecker.loadDictionary(WORDS.slice(0, 50000), WORD_COUNT) === 0);
+  /* isKnown answers true when there is no list at all, so asking about a real
+   * word would pass either way. Asking about one that is NOT a word is what
+   * proves a complete list is still installed. */
+  ok('and refusing it leaves the list that was already there',
+     fresh.window.__rbChecker.isKnown('zzqqx') === false
+     && fresh.window.__rbChecker.hasDictionary() === true);
+  ok('a complete payload with its count is accepted',
+     fresh.window.__rbChecker.loadDictionary(WORDS, WORD_COUNT) === WORD_COUNT);
+}
+
+console.log('\n11. the generated file itself');
+{
+  const tokens = WORDS.split(' ');
+  ok(`${tokens.length} tokens, one per word`, tokens.length === WORD_COUNT);
+  ok('every token is well formed', tokens.every((t) => /^[0-9a-z][0-9a-z][a-z]+$/.test(t)));
+  ok('the string needs no escaping in JS source', !/['\\\n]/.test(WORDS));
+  const src = read('../extension/background/dictionary.js');
+  ok('the file says it is generated', /GENERATED/.test(src));
+  ok('the file points at its generator', /tools\/build_dictionary\.py/.test(src));
+  ok('attribution is pointed at', /NOTICE/.test(src));
+  const hasNotice = fs.existsSync(new URL('../NOTICE', import.meta.url));
+  ok('a NOTICE file exists', hasNotice);
+  const notice = hasNotice ? read('../NOTICE') : '';
+  for (const who of ['SCOWL', 'Atkinson', 'Norvig', 'Massey', 'Sikelianos']) {
+    ok(`NOTICE credits ${who}`, notice.includes(who));
+  }
+}
+
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);

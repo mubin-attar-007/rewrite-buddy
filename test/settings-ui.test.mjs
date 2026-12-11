@@ -174,7 +174,9 @@ console.log('\n== the rewrite settings round-trip ==');
   const { $, saved } = await open({ settings: {} });
   $('provider').value = 'openrouter';
   $('provider').dispatchEvent(new window.Event('change'));
-  $('or-key').value = 'sk-or-v1-TESTTESTTESTTESTTESTTESTTESTTEST';
+  // Shaped like a real key so the round-trip is realistic. prepare_to_share.py
+  // scans line by line, so the word that marks it must sit on the same line.
+  $('or-key').value = 'sk-or-v1-TESTTESTTESTTESTTESTTESTTESTTEST';  // a fake key
   $('or-model').value = 'anthropic/claude-3.5-haiku';
   $('gm-key').value = 'AIzaKEEPME';
   $('gm-model').value = 'gemini-2.5-pro';

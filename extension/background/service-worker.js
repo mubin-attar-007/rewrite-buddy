@@ -1,6 +1,7 @@
 import { buildPrompt, cleanOutput, ACTIONS } from './prompts.js';
 import { getProvider, CONTENT_SIDE_PROVIDERS } from './providers.js';
 import { loadSettings } from './settings.js';
+import { WORDS, WORD_COUNT } from './dictionary.js';
 
 const MENU_ID = 'rewrite-buddy-open';
 
@@ -157,6 +158,17 @@ chrome.runtime.onMessage.addListener((msg, _sender, respond) => {
       respond({ ok: true, system, user });
     })();
     return true;
+  }
+
+  if (msg?.type === 'rewrite-buddy:dictionary') {
+    /* The spell checker's word list, served from here because here is the one
+     * place per browser that exists once. Content scripts run in every frame
+     * of every page, so a frame asks for this the first time somebody actually
+     * puts a caret in a text box -- see live.js. */
+    // The count travels with the list so the far end can tell a complete
+    // delivery from a truncated one. See loadDictionary in checker.js.
+    respond({ ok: true, words: WORDS, count: WORD_COUNT });
+    return false;
   }
 
   if (msg?.type === 'rewrite-buddy:clean') {

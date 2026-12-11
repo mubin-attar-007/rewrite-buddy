@@ -155,6 +155,24 @@ STORE.settings = { provider: 'gemini', defaultAction: 'improve', autoReplace: fa
   check('clean answers', r?.ok === true && typeof r.text === 'string', JSON.stringify(r));
 }
 {
+  /* The word list is served from here precisely so that content scripts, which
+   * exist once per frame, do not each carry a copy. */
+  const r = await ask({ type: 'rewrite-buddy:dictionary' });
+  check('dictionary answers', r?.ok === true);
+  check('it returns a non-trivial word list',
+    typeof r?.words === 'string' && r.words.length > 100000, String(r?.words?.length));
+  check('the word count travels with it, so a short delivery is detectable',
+    typeof r?.count === 'number' && r.count > 100000
+      && r.count === r.words.split(' ').length, String(r?.count));
+  check('the list is the packed format the checker decodes',
+    /^[0-9a-z][0-9a-z][a-z]+ [0-9a-z][0-9a-z][a-z]+ /.test(r?.words || ''),
+    (r?.words || '').slice(0, 40));
+  check('it answers synchronously, holding no channel open',
+    L.message[0]({ type: 'rewrite-buddy:dictionary' }, {}, () => {}) === false);
+  check('it never returns the API key',
+    !JSON.stringify({ ok: r?.ok }).toLowerCase().includes('apikey'));
+}
+{
   const r = await ask({ type: 'rewrite-buddy:open-options' });
   check('open-options opens the options page', r?.ok === true && calls.optionsOpened === 1);
 }

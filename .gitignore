@@ -28,3 +28,11 @@ desktop/rewrite-buddy-doctor.txt
 # Where prepare_to_share.py --fix parks credential files.
 _shared_aside/
 
+# Downloaded word lists, cached so the dictionary generator does not re-fetch
+# 7MB on every run. The generated extension/background/dictionary.js IS
+# committed, so nobody needs these to build or run anything.
+tools/.cache/
+
+# Scratch space for throwaway experiments.
+.scratch/
+

@@ -88,6 +88,169 @@
 
   const TYPE = { SPELLING: 'spelling', GRAMMAR: 'grammar', STYLE: 'style' };
 
+  /* ----------------------------- the word list ---------------------------- */
+
+  /* The dictionary is deliberately not in this file. It lives in the service
+   * worker and is handed over on request, because content scripts run in every
+   * frame of every page: a 330KB word list loaded thirty times for one page of
+   * adverts is pure waste. live.js asks for it the first time somebody puts a
+   * caret in a text box.
+   *
+   * Until it arrives, the SPELLING table above is the entire spell checker.
+   * That is the right way round: a checker that is briefly less thorough is
+   * fine, a checker that is briefly wrong is not.
+   */
+  const B36 = '0123456789abcdefghijklmnopqrstuvwxyz';
+  const LETTERS = 'abcdefghijklmnopqrstuvwxyz';
+
+  /** word -> frequency tier (0 commonest), or null before the list arrives. */
+  let words = null;
+
+  /** Unpack the generated list. tools/build_dictionary.py writes each entry as
+   *  <shared-prefix-length><frequency-tier><rest-of-word>, both numbers one
+   *  base-36 digit, sharing the previous word's prefix to halve the size.
+   *
+   *  `expected` is the word count the sender claims, and it is checked. A
+   *  half-delivered list is the worst thing that could happen here: every word
+   *  missing from it becomes a red underline under a word that is spelled
+   *  perfectly well. Better to refuse it and carry on with the typo table,
+   *  which is never wrong, only less thorough. Returns the number of words
+   *  loaded, or 0 if nothing was.
+   */
+  function loadDictionary(encoded, expected) {
+    if (typeof encoded !== 'string' || !encoded) return 0;
+    const map = new Map();
+    let previous = '';
+    for (const token of encoded.split(' ')) {
+      if (token.length < 3) continue;
+      const shared = B36.indexOf(token[0]);
+      const tier = B36.indexOf(token[1]);
+      if (shared < 0 || tier < 0) continue;
+      const word = previous.slice(0, shared) + token.slice(2);
+      map.set(word, tier);
+      previous = word;
+    }
+    if (typeof expected === 'number' && map.size !== expected) return 0;
+    if (!map.size) return 0;
+    words = map;
+    return map.size;
+  }
+
+  /** True once a word list is loaded, so callers can avoid asking twice. */
+  function hasDictionary() {
+    return words !== null;
+  }
+
+  /* The apostrophe forms the word list itself does not carry. Possessives and
+   * most contractions come out of a rule below; these are the ones no rule
+   * reaches, because the stem is not a word on its own ("ca" in "can't"). */
+  const CONTRACTED = new Set([
+    "don't", "doesn't", "didn't", "won't", "wouldn't", "can't", "couldn't",
+    "shouldn't", "mustn't", "isn't", "aren't", "wasn't", "weren't", "haven't",
+    "hasn't", "hadn't", "needn't", "shan't", "mightn't", "oughtn't",
+    "daren't", "ain't", "o'clock", "y'all", "ma'am", "'tis", "'twas",
+    "e'er", "ne'er", "shouldn't've", "let's",
+  ]);
+  const CLITICS = ["'re", "'ve", "'ll", "'d", "'m", "'s"];
+
+  /** Is this an English word? */
+  function isKnown(word) {
+    if (!words) return true;            // nothing loaded: claim nothing
+    if (words.has(word)) return true;
+    if (!word.includes("'")) return false;
+    if (CONTRACTED.has(word)) return true;
+    // "the workflow's owner", "you're", "they'll", "I'd" -- a known stem plus
+    // a clitic. Also "the owners' meeting", where the apostrophe is last.
+    for (const clitic of CLITICS) {
+      if (word.endsWith(clitic) && words.has(word.slice(0, -clitic.length))) return true;
+    }
+    if (word.endsWith("'") && words.has(word.slice(0, -1))) return true;
+    return false;
+  }
+
+  /** How common a word is, 0 for the commonest. Falls back through the forms
+   *  the list does not carry, so "what's" is rated by how common "what" is. */
+  function tierOf(word) {
+    if (!words) return 18;
+    if (words.has(word)) return words.get(word);
+    /* The stem is tried before the apostrophe is simply dropped, because the
+     * list is built from web text and contains the careless spelling too:
+     * "what's" must be rated by "what", not by the rare junk entry "whats". */
+    for (const clitic of CLITICS) {
+      if (word.endsWith(clitic)) {
+        const stem = word.slice(0, -clitic.length);
+        if (words.has(stem)) return words.get(stem);
+      }
+    }
+    const bare = word.replace(/'/g, '');
+    if (words.has(bare)) return words.get(bare);
+    return 18;
+  }
+
+  /** Every word one edit away: a deletion, transposition, replacement or
+   *  insertion. Norvig's algorithm -- generate, then keep only real words. */
+  function edits1(word) {
+    const out = new Set();
+    for (let i = 0; i <= word.length; i++) {
+      const head = word.slice(0, i);
+      const tail = word.slice(i);
+      if (tail) {
+        out.add(head + tail.slice(1));
+        if (tail.length > 1) out.add(head + tail[1] + tail[0] + tail.slice(2));
+      }
+      for (const letter of LETTERS) {
+        if (tail) out.add(head + letter + tail.slice(1));
+        out.add(head + letter + tail);
+      }
+    }
+    out.delete(word);
+    return out;
+  }
+
+  /** The likeliest corrections for a word, commonest English first.
+   *
+   *  `deep` allows the search two edits out, which costs the square of what
+   *  one edit costs. The caller decides, because the budget belongs to the
+   *  whole field: a paragraph with fifty unknown words cannot afford it.
+   */
+  function suggest(word, max = 3, deep = true) {
+    if (!words || !word) return [];
+    const found = new Map();
+    const consider = (candidate) => {
+      /* The typo table is consulted first, and wins. A candidate that is
+       * itself a known typo points at the word the writer meant, and that
+       * beats a word the frequency list happens to contain: the list is built
+       * from web text, so "whats" is in it, and without this "wahts" would be
+       * corrected to "wants" rather than to "what's".
+       */
+      const fix = SPELLING[candidate];
+      if (fix) {
+        /* Rated by how common the word it points at is, not by a flat bonus.
+         * A flat bonus would rank "seperated" -> "separated" above a direct
+         * hit on "separate", which is plainly not what the writer of
+         * "seperate" meant. */
+        if (!found.has(fix)) found.set(fix, tierOf(fix));
+        return;
+      }
+      const tier = words.get(candidate);
+      if (tier !== undefined && !found.has(candidate)) found.set(candidate, tier);
+    };
+
+    const near = edits1(word);
+    for (const candidate of near) consider(candidate);
+    /* Two edits out, but only for shortish words and only when one edit found
+     * nothing: the candidate set grows with the square of the word's length. */
+    if (deep && !found.size && word.length <= 9) {
+      for (const first of near) {
+        for (const second of edits1(first)) consider(second);
+      }
+    }
+    return [...found.entries()]
+      .sort((a, b) => a[1] - b[1] || a[0].localeCompare(b[0]))
+      .slice(0, max)
+      .map(([candidate]) => candidate);
+  }
+
   function pushIssue(issues, issue) {
     // One issue per span: the first rule to claim a range wins, so a
     // misspelled word is never also reported as "wordy".
@@ -177,6 +340,99 @@
           isApostrophe ? TYPE.GRAMMAR : TYPE.SPELLING,
           isApostrophe ? `Missing apostrophe: “${fix}”` : `Spelling: “${fix}”`,
           [replacement]);
+    }
+
+    // --- words that are not words ----------------------------------------
+    /* Almost all of this is reasons NOT to underline something. The list is
+     * English; a page is full of perfectly good text it has never heard of --
+     * names, acronyms, code, other languages -- and every one of those wrongly
+     * underlined is a reason somebody turns the extension off. So each guard
+     * below removes a category we cannot judge, and what is left is the narrow
+     * case we can: an ordinary lower-case word that is not English.
+     */
+    if (words && !disabled.has(TYPE.SPELLING)) {
+      // Matches letters in any script, so that a non-English word is seen
+      // whole and skipped rather than matched in ASCII pieces -- the "caf" of
+      // "café" must never be underlined.
+      const anyWord = /[\p{L}\p{M}][\p{L}\p{M}'\u2019]*/gu;
+      const unknown = [];
+      let considered = 0;
+      while ((m = anyWord.exec(text)) !== null) {
+        const raw = m[0];
+        const start = m.index;
+        const end = start + raw.length;
+        const before = start > 0 ? text[start - 1] : '';
+        const after = end < text.length ? text[end] : '';
+
+        // Part of an identifier, a number or a path: "covid19", "snake_case",
+        // "src/main", "config.yaml". Not prose, so not ours to judge.
+        if (/[0-9_/\\]/.test(before) || /[0-9_/\\]/.test(after)) continue;
+        if (before === '.' && /[A-Za-z0-9]/.test(text[start - 2] || '')) continue;
+
+        const word = raw.replace(/\u2019/g, "'");
+        // Outside a-z the list cannot speak: "café", "naïve", "Привет".
+        if (!/^[A-Za-z']+$/.test(word)) continue;
+        /* A capital letter anywhere is disqualifying. A word that starts with
+         * one is far more often a name than a typo -- "Dana", "Acme", "Lisbon"
+         * -- and one with a capital inside is an acronym or an identifier --
+         * "NASA", "iPhone", "getUserName". Capitalised typos are still caught,
+         * by the typo table above, which does not consult the word list.
+         * Everything that reaches the dictionary is therefore lower case. */
+        if (/[A-Z]/.test(word)) continue;
+        if (word.replace(/'/g, '').length < 3) continue;
+        // Stretched for effect: "sooo", "ahhh", "hmmm".
+        if (/(.)\1\1/.test(word)) continue;
+        if (ABBREVIATIONS.has(word)) continue;
+
+        considered += 1;
+        if (isKnown(word)) continue;
+        unknown.push({ raw, start, end, word });
+      }
+
+      /* Searching two edits out costs the square of one, so it is only
+       * affordable while the unknown words are few -- which is the case for
+       * text that is English with typos in it, and not the case for text that
+       * is not English at all. */
+      const deep = unknown.length <= 8;
+      for (const found of unknown) found.fixes = suggest(found.word, 3, deep);
+
+      /* A wall of red underlines across somebody's French is worse than no
+       * help at all, so text that is not English is left alone. Three things
+       * have to agree first, because the competing reading -- English, badly
+       * typed -- is the one this whole file exists to help with.
+       *
+       * The telling signal is the third. A typo has a real word one edit away,
+       * because that is what makes it a typo; a French word usually does not.
+       * Measured over a paragraph each of French, Spanish, German, the same
+       * paragraph in English, and that paragraph with a typo in every third
+       * word:
+       *
+       *            unknown/words   stranded/unknown
+       *   French       0.46             0.25
+       *   Spanish      0.91             0.34
+       *   German       0.91             0.32
+       *   typed badly  0.34             0.00
+       *   clean        0.00               --
+       *
+       * Hence the gates below. They are thresholds fitted to a handful of
+       * samples, so they are set to fail towards checking the text: being
+       * wrong that way shows somebody an underline they did not want, and
+       * being wrong the other way silently stops doing the job.
+       */
+      const stranded = unknown.filter((u) => !u.fixes.length).length;
+      const notEnglish = considered >= 25
+        && unknown.length / considered > 0.40
+        && stranded / unknown.length > 0.15;
+
+      if (!notEnglish) {
+        for (const { raw, start, end, fixes } of unknown) {
+          add(start, end, TYPE.SPELLING,
+              fixes.length
+                ? `Spelling: \u201c${fixes[0]}\u201d`
+                : `\u201c${raw}\u201d is not in the dictionary.`,
+              fixes, TYPE.SPELLING);
+        }
+      }
     }
 
     // --- repeated words --------------------------------------------------
@@ -303,5 +559,8 @@
         : i));
   }
 
-  window.__rbChecker = { check, applyIssue, shiftIssues, dictionarySet, TYPE, SPELLING };
+  window.__rbChecker = {
+    check, applyIssue, shiftIssues, dictionarySet, TYPE, SPELLING,
+    loadDictionary, hasDictionary, isKnown, suggest, edits1,
+  };
 })();

@@ -20,6 +20,8 @@ on purpose: a global hotkey is swallowed system-wide, so sharing one would stop 
 extension's panel from ever opening.
 
 - No build step, no bundler, no dependencies. Load the folder and it runs.
+- Spell checking against 275,000 words, entirely on your device — see
+  [The word list](#the-word-list).
 - Bring your own model: Google Gemini, OpenRouter, a local Ollama, or Chrome's on-device Gemini Nano.
 - The rule engine never touches the network. Nothing is uploaded until you press the hotkey.
 - No telemetry, ever.
@@ -215,7 +217,7 @@ opening the settings page:
 
 - **Checking on this site** — off for just this hostname, on everywhere else
 - **Check as I type** — the global switch
-- **Spelling** — the dialect
+- **Dialect** — American, British, Canadian or Australian
 - the live suggestion count for the box you are in, and the current rewrite hotkey
 
 On a page where Chrome does not let any extension run — `chrome://` pages, the Web
@@ -250,8 +252,13 @@ the opt-out attributes above still win over both.
 
 Settings page → **Writing checks**:
 
-- **Spelling** — American, British, Canadian or Australian. Canadian correctly keeps
-  American `-ize` with British `-our`.
+- **Misspellings** are checked against a dictionary of 275,000 English words, with
+  corrections ranked by how often people write them: `cloes` → *close*, `daeal` → *deal*,
+  `recieved` → *received*. All four dialects are in the one list, so `colour` and `color`
+  are both words whichever you have chosen below.
+- **Dialect** — American, British, Canadian or Australian. This is a separate question
+  from spelling: it decides which variant is *suggested* to you, not which ones count as
+  English. Canadian correctly keeps American `-ize` with British `-our`.
 - **Style suggestions** — turn the blue, green and purple layers off and keep only mistakes.
 - **Individual checks** — all ten rules switch on and off separately.
 - **Personal dictionary** — words never to flag.
@@ -275,6 +282,47 @@ So this extension ships both halves, each on the architecture it needs:
 [content/rules.js](content/rules.js) and [content/checker.js](content/checker.js) for the
 rule engine, and the provider layer for the rewriter. The rule engine does not know the
 network exists.
+
+### The word list
+
+Spelling needs a dictionary, and a dictionary is 1.4MB. Content scripts run in **every
+frame of every page**, so a page with thirty advert iframes would load it thirty times to
+check a box nobody is typing in.
+
+So it does not live in a content script. It lives in the service worker — the one thing
+that exists once per browser — and a frame asks for it the first time somebody actually
+puts a caret in a text box there. Until it arrives, the checker runs on its built-in table
+of 137 common typos, which means a field works the instant you click it and quietly gets
+better a moment later. Frames nobody types in never pay for it at all.
+
+Two things follow from caring about precision more than coverage:
+
+- **A capital letter means we leave the word alone.** "Dana", "Figma", "NASA",
+  `getUserName` — a word with a capital in it is far more often a name, an acronym or an
+  identifier than a typo. Capitalised typos are still caught by the typo table, which
+  needs no dictionary. The same goes for anything containing a digit, an underscore, a
+  slash, a non-Latin letter, or three of the same letter in a row ("sooo").
+- **Text that is not English is left alone entirely.** A wall of red underlines across
+  somebody's French is worse than no help at all. The giveaway is not how many words are
+  unknown but whether they have an English word one edit away: a typo does, by
+  definition, and "voudrais" does not. Measured over paragraphs of French, Spanish and
+  German against the same paragraph in English and in badly typed English, that one
+  signal separates them cleanly — the numbers are in the comment in `checker.js`.
+
+The list is built by [tools/build_dictionary.py](tools/build_dictionary.py) from two
+sources, kept strictly apart because they are good at different things. **SCOWL** decides
+whether something is a word — it is a real spell-check dictionary, so it has the regular
+inflections a frequency list truncates away ("durations", "fallbacks") and British
+spellings as a matter of course. **Norvig's ngram counts** decide which correction to
+offer first, and are never asked whether something is a word: they come from raw web
+text, so "teh" is in them. Suggestions come from Norvig's `edits1` — every word one
+deletion, transposition, replacement or insertion away — ranked by how often people
+actually write it. Both lists are permissively licensed; see [NOTICE](NOTICE).
+
+The generated file is committed, so a fresh clone is complete and nothing the extension
+does at runtime touches the network. Both sources are pinned by SHA-256: a word list that
+changed under us could start calling a typo a word, and that is not a thing to discover in
+the wild.
 
 ## What this owes to Harper
 
@@ -345,10 +393,11 @@ extension/            <- the folder you load into Chrome
     providers.js      one adapter per provider — add one here and one <option> in options.html
     prompts.js        actions, prompt construction, output cleanup
     settings.js       defaults + storage.local
+    dictionary.js     GENERATED word list — see tools/build_dictionary.py
   content/            loaded in this order, each one usable on its own:
     rules.js          style, clarity and dialect rules — no network, no state
     phrases.js        phrase corrections: eggcorns, compounds, prepositions, ordinals
-    checker.js        spelling and grammar, plus the dictionary and ignore lists
+    checker.js        spelling and grammar, the word list, and the ignore lists
     metrics.js        Flesch scores, counts, durations, the writing score
     tone.js           how the text is likely to read, from five measured dimensions
     goals.js          what a goal profile does to the local engine
@@ -363,6 +412,8 @@ extension/            <- the folder you load into Chrome
 desktop/              the Windows app; build_exe.py packages it into one .exe
 brand/                source artwork, and make_icons.py which cuts the shipping sizes
 test/                 all of the above against jsdom, plus a real-Chrome geometry pass
+tools/                build_dictionary.py, which regenerates the word list
+NOTICE                attribution the third-party word lists ask for
 prepare_to_share.py   scans for anything secret before you hand the folder to someone
 ```
 
@@ -438,8 +489,8 @@ npm test          # unit tests, then the real-browser pass
 npm run test:unit # jsdom only
 ```
 
-**1,633 checks in total** — 1,228 for the extension in jsdom, 126 in real headless Chrome,
-236 for the desktop app, 43 for the share-safety scanner. None need a network or an
+**1,750 checks in total** — 1,340 for the extension in jsdom, 126 in real headless Chrome,
+241 for the desktop app, 43 for the share-safety scanner. None need a network or an
 API key, and none talk to a model.
 
 | Suite | Checks | What it covers |
@@ -447,7 +498,7 @@ API key, and none talk to a model.
 | [test/phrases.test.mjs](test/phrases.test.mjs) | 229 | The phrase corrections. Weighted hard toward **false positives**: correct prose that must not be touched, and the exact phrases left out because they need a parser. |
 | [test/tone.test.mjs](test/tone.test.mjs) | 156 | Tone. That it refuses to guess from too little text, never contradicts itself, and reads the same when the text triples in length. |
 | [test/goals.test.mjs](test/goals.test.mjs) | 127 | Goals. Proves they change what the checker actually reports, and that an explicit user switch always outranks a goal. |
-| [test/live.test.mjs](test/live.test.mjs) | 101 | The offset model, target selection, persistence, applying a fix, and the whole keyboard path — cycling, focus return, the live-region announcements. |
+| [test/live.test.mjs](test/live.test.mjs) | 110 | The offset model, target selection, persistence, applying a fix, and the whole keyboard path — cycling, focus return, the live-region announcements. |
 | [test/rules.test.mjs](test/rules.test.mjs) | 87 | Style, clarity, punctuation and all four dialects. Weighted toward **false positives** — most of it asserts we stay quiet. |
 | [test/metrics.test.mjs](test/metrics.test.mjs) | 83 | Syllables (20/20 exact), Flesch scores checked against the published formulas, durations, the writing score. |
 | [test/underline.test.mjs](test/underline.test.mjs) | 63 | Offset→Range mapping, the measuring mirror, hit-test maths, lifecycle. |
@@ -455,8 +506,9 @@ API key, and none talk to a model.
 | [test/welcome.test.mjs](test/welcome.test.mjs) | 60 | The first-run page, including that **no fragment of an API key** can reach it, that its demo runs the real engine rather than a mock, and that live.js would actually attach to the demo box. |
 | [test/badge.test.mjs](test/badge.test.mjs) | 50 | The badge and document panel, including that its numbers come from the engine and not from a string. |
 | [test/settings-ui.test.mjs](test/settings-ui.test.mjs) | 44 | The other half of the settings page: provider switching, Show/Hide on the key fields, and what **Test connection** says for a good key, a rejected key, no key, the wrong model and a dead network. |
-| [test/checker.test.mjs](test/checker.test.mjs) | 41 | Correctness rules, including the `a`/`an` acronym cases. |
-| [test/worker.test.mjs](test/worker.test.mjs) | 40 | The service worker: first-install behaviour, frame election for the hotkey, the context menu, every one-shot message, and the streaming port including disconnect mid-stream. |
+| [test/dictionary.test.mjs](test/dictionary.test.mjs) | 97 | Spell checking. Weighted hard toward **false positives**: 22 kinds of text that must never be underlined — names, acronyms, code, paths, accented and non-Latin words, French prose — plus that the word list knows English and does not know typos, that suggestions rank sensibly, and that a half-delivered list is refused rather than used. |
+| [test/checker.test.mjs](test/checker.test.mjs) | 41 | Correctness rules, including the `a`/`an` acronym cases. Runs with **no word list loaded**, which is what proves the fallback path works. |
+| [test/worker.test.mjs](test/worker.test.mjs) | 46 | The service worker: first-install behaviour, frame election for the hotkey, the context menu, every one-shot message including serving the word list, and the streaming port including disconnect mid-stream. |
 | [test/options.test.mjs](test/options.test.mjs) | 36 | The real settings page: every field round-trips, and a save never destroys what it does not own. |
 | [test/dom.test.mjs](test/dom.test.mjs) | 21 | The content script against jsdom: capture, streaming, replacement. |
 | [test/providers.test.mjs](test/providers.test.mjs) | 17 | Gemini SSE parsing, JSON split across chunks, error mapping, safety blocks. |

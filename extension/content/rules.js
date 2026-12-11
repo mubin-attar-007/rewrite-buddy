@@ -248,6 +248,16 @@
     ['armor', 'armour', 'noun'], ['behavior', 'behaviour', 'noun'],
     ['splendor', 'splendour', 'noun'], ['valor', 'valour', 'noun'],
     ['odor', 'odour', 'noun'], ['savor', 'savour', 'verb'],
+    ['vigor', 'vigour', 'noun'], ['endeavor', 'endeavour', 'full'],
+    ['candor', 'candour', 'noun'], ['ardor', 'ardour', 'noun'],
+    ['clamor', 'clamour', 'full'], ['demeanor', 'demeanour', 'noun'],
+    ['tumor', 'tumour', 'noun'], ['parlor', 'parlour', 'noun'],
+    ['fervor', 'fervour', 'noun'], ['rancor', 'rancour', 'noun'],
+    // Deliberately absent: tire/tyre, curb/kerb, draft/draught, check/cheque,
+    // story/storey. The American form of each is also an ordinary English word
+    // in its own right, so suggesting the British one would mangle "I tire of
+    // this" and "curb your enthusiasm". The spell checker's word list knows
+    // both spellings; only this suggestion table leaves them out.
     // -ize / -ise  (Canadian keeps -ize)
     ['organize', 'organise', 'verb', 'ize'], ['realize', 'realise', 'verb', 'ize'],
     ['recognize', 'recognise', 'verb', 'ize'], ['apologize', 'apologise', 'verb', 'ize'],
