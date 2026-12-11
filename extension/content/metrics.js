@@ -7,6 +7,10 @@
  * Exposed as window.__rbMetrics.
  */
 (() => {
+  // Injected on demand as well as declared in the manifest, so running
+  // twice in one frame has to be harmless. See checker.js for the bug
+  // this prevents.
+  if (window.__rbMetrics) return;
   /* Silent reading of English prose: 238 wpm, from Brysbaert's 2019
    * meta-analysis of 190 studies. Speaking aloud is far slower. */
   const READING_WPM = 238;

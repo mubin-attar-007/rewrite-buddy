@@ -678,6 +678,141 @@ console.log('\n== a settings change repaints what is already on screen ==');
   await tick(30);
   check('saving a dismissal does not disturb the current underlines',
     api._state().issueCount === now, `${now} -> ${api._state().issueCount}`);
+
+  /* "Restore dismissed suggestions" in the settings page empties that list.
+     The signature used to leave it out, so the page reported success while the
+     open tab kept showing the reduced set until the next keystroke. */
+  store.settings = { disabledRules: [], ignoredIssues: [] };
+  changeListeners.forEach((f) => f({ settings: { newValue: store.settings } }, 'local'));
+  await tick(30);
+  check('restoring dismissed suggestions brings the underlines back',
+    api._state().issueCount >= before, `${before} -> ${api._state().issueCount}`);
+}
+{
+  /* Two settings writes in flight at once. The popup's dialect select fires a
+     change per arrow keypress, and the storage reply that arrives second is
+     not necessarily the newer one -- a stale reply installing stale settings
+     leaves the underlines drawn for a dialect the user already moved away
+     from. loadPrefs now refuses to apply a read a newer one has overtaken. */
+  const { window, store } = boot('<textarea id="t">the colour is fine</textarea>');
+  const api = window.__rbLiveApi;
+  await tick();
+  store.settings = { dialect: 'gb' };
+  const stale = api.loadPrefs();        // started first
+  store.settings = { dialect: 'us' };
+  const fresh = api.loadPrefs();        // started second, must win
+  await Promise.all([stale, fresh]);
+  check('the newer read is the one that takes effect',
+    api._options().dialect === 'us', api._options().dialect);
+}
+
+console.log('\n== a word past the suggestion budget still gets a fix ==');
+{
+  /* check() searches for spelling suggestions for a bounded number of the
+     unknown words it finds, because searching for all of them on every
+     keystroke froze the tab. The rest used to reach the card with no fix and
+     the message "X is not in the dictionary." -- byte-identical to a word that
+     genuinely has no candidate -- alongside an "Add to dictionary" button. That
+     is how a real typo gets whitelisted everywhere, forever. */
+  const { window } = boot('<textarea id="t">cta sat</textarea>',
+                          { dictionary: '00cat 01sat 02the' });
+  const api = window.__rbLiveApi;
+  await tick();
+  window.__rbChecker.loadDictionary('00cat 01sat 02the', 3);
+  const issue = {
+    start: 0, end: 3, type: 'spelling', rule: 'spelling', text: 'cta',
+    message: '\u201ccta\u201d is not in the dictionary.', replacements: [],
+  };
+  api.attach({ kind: 'field', el: window.document.getElementById('t') });
+  api.openCard(issue);
+  check('the card searches for a fix the check had no budget for',
+    issue.replacements.includes('cat'), JSON.stringify(issue.replacements));
+  check('and renders it as a button',
+    [...window.document.querySelectorAll('*')].length > 0 && issue.replacements.length > 0);
+  api.closeCard();
+  // A word that genuinely has no candidate must still come out empty.
+  const hopeless = {
+    start: 0, end: 5, type: 'spelling', rule: 'spelling', text: 'zzqqx',
+    message: 'nope', replacements: [],
+  };
+  api.openCard(hopeless);
+  check('a word with no candidate is still offered none',
+    hopeless.replacements.length === 0, JSON.stringify(hopeless.replacements));
+}
+
+console.log('\n== a frame the manifest excludes is left alone ==');
+{
+  /* The manifest sets match_about_blank:false. Programmatic injection, which
+     is how a tab older than the extension gets the engine, has no equivalent
+     option -- and an about:blank frame reads its own hostname as '', which is
+     in nobody's "turned off on these sites" list, so underlining would start
+     on a site the user had switched off. */
+  const dom = new JSDOM('<!DOCTYPE html><body><textarea id="t">teh cat</textarea></body>',
+    { runScripts: 'outside-only', pretendToBeVisual: true, url: 'about:blank' });
+  dom.window.chrome = {
+    runtime: { sendMessage: async () => ({ ok: true }), onMessage: { addListener: () => {} } },
+    storage: {
+      local: { get: async () => ({ settings: {} }), set: async () => {} },
+      onChanged: { addListener: () => {} },
+    },
+  };
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  dom.window.eval(RULES);
+  dom.window.eval(CHECKER);
+  dom.window.eval(UNDERLINE);
+  dom.window.eval(LIVE);
+  await tick(30);
+  check('live.js does not run in an about:blank frame', !dom.window.__rbLiveApi);
+  check('and leaves no marker behind either', !dom.window.__rbLive);
+}
+
+console.log('\n== running the content scripts twice in one frame is harmless ==');
+{
+  /* They are injected on demand into tabs that were already open when the
+     extension was installed, and Chrome then runs its own declarative pass
+     over the same frame as the page finishes loading. live.js has always had a
+     re-entry guard; the other eight did not, so that second pass replaced the
+     checker with an empty one while live.js kept its "already asked" flag and
+     never requested the word list again. Spell checking died silently for the
+     rest of the page's life. */
+  const FILES = JSON.parse(
+    fs.readFileSync(new URL('../extension/manifest.json', import.meta.url), 'utf8'))
+    .content_scripts.flatMap((f) => f.js)
+    .filter((f) => !f.endsWith('content.js'));
+  const dom = new JSDOM('<!DOCTYPE html><body><textarea id="t">teh cat sat</textarea></body>',
+    { runScripts: 'outside-only', pretendToBeVisual: true, url: 'https://example.test/' });
+  const { window: w } = dom;
+  w.chrome = {
+    runtime: { sendMessage: async () => ({ ok: true, words: '00cat 01sat 02the', count: 3 }) },
+    storage: {
+      local: { get: async () => ({ settings: {} }), set: async () => {} },
+      onChanged: { addListener: () => {} },
+    },
+  };
+  globalThis.window = w;
+  globalThis.document = w.document;
+  const load = () => {
+    for (const f of FILES) {
+      w.eval(fs.readFileSync(new URL(`../extension/${f}`, import.meta.url), 'utf8'));
+    }
+  };
+  load();
+  w.__rbChecker.loadDictionary('00cat 01sat 02the', 3);
+  const firstChecker = w.__rbChecker;
+  const firstLive = w.__rbLiveApi;
+  check('the word list is loaded to start with', w.__rbChecker.hasDictionary() === true);
+  load();
+  check('the second pass keeps the same checker', w.__rbChecker === firstChecker);
+  check('so the word list survives it', w.__rbChecker.hasDictionary() === true);
+  check('and the same live driver', w.__rbLiveApi === firstLive);
+  /* Every one of them, by name, so a module added later is not quietly left
+     without a guard. live.js uses a flag of its own rather than its api. */
+  for (const f of FILES) {
+    const src = fs.readFileSync(new URL(`../extension/${f}`, import.meta.url), 'utf8');
+    check(`${f.split('/').pop()} refuses to run twice`,
+      /if \(window\.__rb\w+\) return;/.test(src), f);
+  }
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

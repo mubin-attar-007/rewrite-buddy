@@ -18,6 +18,10 @@
  * Exposed as window.__rbGoals.
  */
 (() => {
+  // Injected on demand as well as declared in the manifest, so running
+  // twice in one frame has to be harmless. See checker.js for the bug
+  // this prevents.
+  if (window.__rbGoals) return;
   /* The four questions, with the option list each one offers. Driving the UI
    * from this table means the options page, the popup and the tests cannot
    * drift apart from the engine's idea of what a valid goal is. */

@@ -26,7 +26,7 @@ const MANIFEST = JSON.parse(
 async function open({ url = 'https://example.com/page', settings = {},
                       status = { ok: true, enabled: true, attached: true, issues: 3 },
                       statusThrows = false, injectFails = false,
-                      shortcut = 'Ctrl+Shift+K' } = {}) {
+                      warmUpAsks = 0, shortcut = 'Ctrl+Shift+K' } = {}) {
   const dom = new JSDOM(HTML, { url: 'chrome-extension://test/popup/popup.html' });
   globalThis.window = dom.window;
   globalThis.document = dom.window.document;
@@ -35,6 +35,7 @@ async function open({ url = 'https://example.com/page', settings = {},
   const store = { settings: { ...settings } };
   const opened = [];
   const injected = [];
+  const asks = [];
   let closed = false;
   dom.window.close = () => { closed = true; };
 
@@ -51,7 +52,13 @@ async function open({ url = 'https://example.com/page', settings = {},
         // A tab with no content script refuses the first ask and answers the
         // second, once the popup has injected the engine into it.
         if (statusThrows && !injected.length) throw new Error('no receiver');
-        return status;
+        asks.push(1);
+        // A freshly injected engine answers from state it has not filled in
+        // yet, and says so, until its first check has run.
+        if (asks.length <= warmUpAsks) {
+          return { ok: true, ready: false, enabled: true, attached: false, issues: 0 };
+        }
+        return { ready: true, ...status };
       },
       create: (opts) => opened.push(opts.url),
     },
@@ -72,7 +79,7 @@ async function open({ url = 'https://example.com/page', settings = {},
   await import(`../extension/popup/popup.js?v=${++bust}`);
   await new Promise((r) => setTimeout(r, 25));
   const $ = (id) => dom.window.document.getElementById(id);
-  return { dom, $, store, opened, injected, isClosed: () => closed };
+  return { dom, $, store, opened, injected, asks, isClosed: () => closed };
 }
 
 console.log('\n== an ordinary page ==');
@@ -219,6 +226,19 @@ console.log('\n== the live count comes from the page ==');
     JSON.stringify(injected[0]?.files));
   check('so the real count is shown instead of an instruction',
     $('count').textContent === '3 suggestions', $('count').textContent);
+}
+{
+  /* The engine answers before it has looked at anything. Reporting that answer
+     is worse than the message it replaced: a green "no suggestions" on a page
+     full of mistakes, or "no text field" for the field the user is in. */
+  const { $, asks } = await open({
+    statusThrows: true, warmUpAsks: 3, url: 'https://example.com/',
+    status: { ok: true, enabled: true, attached: true, issues: 4 },
+  });
+  check('the popup waits for the engine to say it is ready',
+    asks.length >= 4, `asked ${asks.length} times`);
+  check('and then shows the real count, not the empty one',
+    $('count').textContent === '4 suggestions', $('count').textContent);
 }
 {
   // A page nothing may be injected into -- the browser's own, a PDF viewer -- is

@@ -22,6 +22,10 @@
  * Exposed as window.__rbPhrases.
  */
 (() => {
+  // Injected on demand as well as declared in the manifest, so running
+  // twice in one frame has to be harmless. See checker.js for the bug
+  // this prevents.
+  if (window.__rbPhrases) return;
   const CAT = {
     CORRECTNESS: 'correctness',
     CLARITY: 'clarity',

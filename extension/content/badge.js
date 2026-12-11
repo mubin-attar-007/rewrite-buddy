@@ -11,6 +11,10 @@
  * Exposed as window.__rbBadge.
  */
 (() => {
+  // Injected on demand as well as declared in the manifest, so running
+  // twice in one frame has to be harmless. See checker.js for the bug
+  // this prevents.
+  if (window.__rbBadge) return;
   const Z = 2147483645;          // below the underlines and the rewrite panel
   const SIZE = 30;
   const MARGIN = 6;

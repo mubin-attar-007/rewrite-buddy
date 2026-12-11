@@ -17,6 +17,10 @@
  * Exposed as window.__rbTone.
  */
 (() => {
+  // Injected on demand as well as declared in the manifest, so running
+  // twice in one frame has to be harmless. See checker.js for the bug
+  // this prevents.
+  if (window.__rbTone) return;
   /* A tone read on a sentence fragment is noise. Grammarly waits for a few
    * lines too. Below this we say how many more words we need rather than
    * guessing, because a label that flips every keystroke teaches the user to

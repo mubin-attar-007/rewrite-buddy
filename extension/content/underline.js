@@ -16,6 +16,10 @@
  * Exposed as window.__rbUnderline.
  */
 (() => {
+  // Injected on demand as well as declared in the manifest, so running
+  // twice in one frame has to be harmless. See checker.js for the bug
+  // this prevents.
+  if (window.__rbUnderline) return;
   const Z = 2147483646;   // one below the rewrite panel
 
   // Properties that change where a glyph lands. Miss one and the mirror

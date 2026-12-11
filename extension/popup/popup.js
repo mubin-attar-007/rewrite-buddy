@@ -69,18 +69,35 @@ if (host && !BLOCKED.test(url) && tab?.id != null) {
    * than send the user off to reload it, put the engine there: opening this
    * popup is itself what grants activeTab, and this is the same list the
    * service worker injects when the hotkey lands on such a tab. */
+  const askStatus = () =>
+    chrome.tabs.sendMessage(tab.id, { type: 'rewrite-buddy:status' });
+
+  /* A freshly injected engine answers before it has looked at anything: it
+   * reports no text field and no suggestions until its first check has run,
+   * which would be a green "no suggestions" on a page full of mistakes. It
+   * says when it is ready, so wait for that -- briefly, and taking whatever
+   * the last answer was rather than showing nothing. */
+  async function askUntilReady(tries = 10) {
+    let reply = await askStatus();
+    for (let i = 0; i < tries && reply && reply.ready === false; i += 1) {
+      await new Promise((done) => setTimeout(done, 80));
+      reply = await askStatus();
+    }
+    return reply;
+  }
+
   async function askAgainAfterInjecting() {
     await chrome.scripting.executeScript({
       target: { tabId: tab.id, allFrames: true },
       files: chrome.runtime.getManifest().content_scripts.flatMap((s) => s.js),
     });
-    return chrome.tabs.sendMessage(tab.id, { type: 'rewrite-buddy:status' });
+    return askUntilReady();
   }
 
   try {
     let status = null;
     try {
-      status = await chrome.tabs.sendMessage(tab.id, { type: 'rewrite-buddy:status' });
+      status = await askUntilReady();
     } catch {
       status = await askAgainAfterInjecting();
     }

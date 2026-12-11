@@ -9,6 +9,10 @@
  * Exposed as window.__rbRules.
  */
 (() => {
+  // Injected on demand as well as declared in the manifest, so running
+  // twice in one frame has to be harmless. See checker.js for the bug
+  // this prevents.
+  if (window.__rbRules) return;
   /* ------------------------------ categories ------------------------------ */
   /* Mirrors the colour language people already know from this class of tool:
    * red = wrong, blue = unclear, green = bland, purple = wrong register. */
