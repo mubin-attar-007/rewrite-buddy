@@ -18,6 +18,11 @@ function check(name, cond, extra = '') {
   else { fail++; console.log('  FAIL  ' + name + (extra ? '  <- ' + extra : '')); }
 }
 
+/* share-check: contains-test-fixtures
+   The key below is invented and has never been valid anywhere. It is shaped
+   like a real one on purpose: proving no fragment of a key can reach the page
+   needs a realistic key to try it with. prepare_to_share.py reads the line
+   above and reports this file as declared rather than as a leak. */
 const FAKE_KEY = 'AIzaSyB7qQ3xHnK2mVpL9rT4wYc8ZdF1jG6sN0aXe';
 
 let bust = 0;

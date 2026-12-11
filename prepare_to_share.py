@@ -47,13 +47,26 @@ TEXT_SUFFIXES = {".py", ".js", ".mjs", ".cjs", ".json", ".md", ".txt", ".html",
 MAX_SCAN_BYTES = 2_000_000
 
 # Key shapes, each with a name so the report says what kind of thing it is.
+# A note on how loose these are on purpose. For a secret scanner the two errors
+# are not symmetric: a false positive costs you reading one line of output, and
+# a false negative costs you a published credential. So lengths are RANGES, not
+# exact counts. The Google pattern was `{35}` -- the exact length of a real key
+# -- and that silently missed a 37-character lookalike sitting in this repo's
+# own test fixtures. An exact length is precision bought with recall, and recall
+# is the only thing that matters here.
 PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("Google API key", re.compile(r"\bAIza[0-9A-Za-z_\-]{35}\b")),
+    ("Google API key", re.compile(r"\bAIza[0-9A-Za-z_\-]{30,60}")),
     ("Google API key", re.compile(r"\bAQ\.[A-Za-z0-9_\-]{20,}")),
     ("OpenRouter key", re.compile(r"\bsk-or-v1-[A-Za-z0-9]{32,}\b")),
     ("OpenAI-style key", re.compile(r"\bsk-(?:proj-)?[A-Za-z0-9_\-]{20,}\b")),
     ("Anthropic key", re.compile(r"\bsk-ant-[A-Za-z0-9_\-]{20,}\b")),
-    ("GitHub token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{36,}\b")),
+    ("GitHub token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}")),
+    # Fine-grained PATs. `gh[pousr]_` does not match these: the prefix is the
+    # whole word `github_pat_`. This machine has one of these on another
+    # account, so the gap was not hypothetical.
+    ("GitHub fine-grained token", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{40,}")),
+    ("Slack token", re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}")),
+    ("Google OAuth token", re.compile(r"\bya29\.[A-Za-z0-9_\-]{20,}")),
     ("AWS access key", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
     ("private key block", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
     # A filled-in assignment: KEY=value, where value is long enough to be real.

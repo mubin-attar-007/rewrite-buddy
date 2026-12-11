@@ -141,6 +141,26 @@ with tempfile.TemporaryDirectory() as tmp:
     check("node_modules, .git and the aside folder are ignored",
           len(named) == 0, str([str(p) for p, _ in named]))
 
+print("\n6b. near-miss lengths are still caught")
+# The real blind spot this file missed: the Google pattern was pinned to the
+# exact 39-character length of a live key, so anything a few characters off
+# slipped through in silence. Lengths are ranges now, and these pin that down.
+for label, line in [
+    ("37 chars after the prefix", 'k = "AIzaSyB7qQ3xHnK2mVpL9rT4wYc8ZdF1jG6sN0aXe"'),
+    ("exactly 35, the real length", 'k = "AIzaSyD9fK2mQ7xZpLnR8tV3wY6bH1jC5sE0gAb"'),
+    ("a long variant", 'k = "AIza' + "Qw7Er9TyUi3OpAs5DfGh1JkLzXcVbNm8QwErTyUi" + '"'),
+    ("a fine-grained GitHub PAT",
+     'k = "github_pat_11ABCDEFG0aiesK04pQyO_' + "x" * 50 + '"'),
+    # No sequential digit runs: "123456789012" reads as synthetic to the
+    # heuristic, which is that heuristic working, not the pattern failing.
+    # No sequential runs anywhere: "123456789012" and "AbCdEfGh..." both read as
+    # synthetic to the heuristic, which is that heuristic working correctly on a
+    # lazily-typed fixture rather than the pattern failing. A real token is random.
+    ("a Slack bot token", 'k = "xoxb-48217390556-71process-Kq7Rm2Wd9Fv4Xn6Bz1Ct8Jp"'),
+]:
+    _, hits, _declared = scan_text(line)
+    check(f"caught: {label}", len(hits) >= 1, f"{len(hits)} hits")
+
 print("\n7. a file may declare that its keys are fixtures")
 REAL_SHAPE = 'x = "AIzaSyD9fK2mQ7xZpLnR8tV3wY6bH1jC5sE0gAb"'
 

@@ -414,8 +414,8 @@ npm test          # unit tests, then the real-browser pass
 npm run test:unit # jsdom only
 ```
 
-**1,374 checks in total** — 1,103 for the extension in jsdom, 90 in real headless Chrome,
-143 for the desktop app, 38 for the share-safety scanner. None need a network or an
+**1,379 checks in total** — 1,103 for the extension in jsdom, 90 in real headless Chrome,
+143 for the desktop app, 43 for the share-safety scanner. None need a network or an
 API key, and none talk to a model.
 
 | Suite | Checks | What it covers |
