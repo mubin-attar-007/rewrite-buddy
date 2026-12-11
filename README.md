@@ -516,6 +516,26 @@ API key, and none talk to a model.
 | [test/geometry.html](test/geometry.html) | **93, in real Chrome** | Underline and badge **pixel positions**. |
 | [test/flows.html](test/flows.html) | **47, in real Chrome** | The path a person actually takes: focus a field and let live.js decide for itself whether to attach, click a suggestion, watch the text change — and `execCommand` keeping Ctrl+Z working, which jsdom cannot judge at all. Also the whole word-list path end to end: live.js asking for it on focus, the real 275,000-word payload coming back, and the underline landing on the typo with real pixels under it. |
 
+### The one test that is not automatic
+
+[desktop/test_exe_smoke.py](desktop/test_exe_smoke.py) drives the **shipped exe**
+through the **real global hotkey**: it opens a Notepad window of its own, presses
+Ctrl+Alt+K, and checks that the panel appears, that Esc hands your clipboard back, and
+that Ctrl+Enter puts the rewrite into the live window. Everything else tests the source
+in-process, which leaves a gap a PyInstaller build can fall through.
+
+It is not in `run_tests.py` and it never will be. It needs the app already running in the
+tray, it costs one real model request, and it types into a live window — so every
+keystroke is preceded by a check that the foreground window is its own Notepad, and the
+run aborts rather than risk typing into whatever you are doing. It has done exactly that
+once, when a meeting window took focus.
+
+```
+cd desktop
+start dist\RewriteBuddy.exe
+python test_exe_smoke.py
+```
+
 ### Why there is a real-browser suite
 
 jsdom reports every `DOMRect` as zero, so it cannot judge where an underline lands —
