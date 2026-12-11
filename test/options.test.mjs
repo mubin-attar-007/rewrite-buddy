@@ -50,7 +50,7 @@ check('the section exists', /Writing checks/.test(document.body.textContent));
    phrases.js. Asserted as a number on purpose: adding a rule to an engine and
    forgetting to offer a switch for it is silent, and this is the only place
    that notices. */
-check('a rule switch is rendered for every rule', ruleBoxes().length === 18,
+check('a rule switch is rendered for every rule', ruleBoxes().length === 19,
   'got ' + ruleBoxes().length);
 check('every switch carries a rule id', ruleBoxes().every((b) => !!b.dataset.rule));
 check('the dialect selector offers four variants',
@@ -72,9 +72,11 @@ console.log('\n== rule ids match the engine ==');
       ? JSON.parse(m[1].replace(/'/g, '"').replace(/,(\s*\])/, '$1'))
       : [];
   };
-  // Two engines now: judgement calls in rules.js, phrase corrections in
-  // phrases.js. The page has to cover both or a rule becomes unswitchable.
-  const declared = [...idsFrom('rules.js'), ...idsFrom('phrases.js')];
+  // Three engines now: judgement calls in rules.js, phrase corrections in
+  // phrases.js, the word list in checker.js. The page has to cover all three
+  // or a rule becomes unswitchable.
+  const declared = [...idsFrom('rules.js'), ...idsFrom('phrases.js'),
+    ...idsFrom('checker.js')];
   const inUi = ruleBoxes().map((b) => b.dataset.rule).sort();
   check('the options page lists exactly the engine\'s rules',
     JSON.stringify(inUi) === JSON.stringify([...declared].sort()),

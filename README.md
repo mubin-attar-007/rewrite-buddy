@@ -260,7 +260,7 @@ Settings page → **Writing checks**:
   from spelling: it decides which variant is *suggested* to you, not which ones count as
   English. Canadian correctly keeps American `-ize` with British `-our`.
 - **Style suggestions** — turn the blue, green and purple layers off and keep only mistakes.
-- **Individual checks** — all ten rules switch on and off separately.
+- **Individual checks** — all nineteen checks switch on and off separately, spelling included.
 - **Personal dictionary** — words never to flag.
 - **Turned off on these sites** — per-hostname.
 - **Restore dismissed suggestions** — undo every *Ignore*.
@@ -489,8 +489,8 @@ npm test          # unit tests, then the real-browser pass
 npm run test:unit # jsdom only
 ```
 
-**1,772 checks in total** — 1,351 for the extension in jsdom, 137 in real headless Chrome,
-241 for the desktop app, 43 for the share-safety scanner. None need a network or an
+**1,827 checks in total** — 1,382 for the extension in jsdom, 140 in real headless Chrome,
+262 for the desktop app, 43 for the share-safety scanner. None need a network or an
 API key, and none talk to a model.
 
 | Suite | Checks | What it covers |
@@ -498,22 +498,22 @@ API key, and none talk to a model.
 | [test/phrases.test.mjs](test/phrases.test.mjs) | 229 | The phrase corrections. Weighted hard toward **false positives**: correct prose that must not be touched, and the exact phrases left out because they need a parser. |
 | [test/tone.test.mjs](test/tone.test.mjs) | 156 | Tone. That it refuses to guess from too little text, never contradicts itself, and reads the same when the text triples in length. |
 | [test/goals.test.mjs](test/goals.test.mjs) | 127 | Goals. Proves they change what the checker actually reports, and that an explicit user switch always outranks a goal. |
-| [test/live.test.mjs](test/live.test.mjs) | 110 | The offset model, target selection, persistence, applying a fix, and the whole keyboard path — cycling, focus return, the live-region announcements. |
+| [test/live.test.mjs](test/live.test.mjs) | 116 | The offset model, target selection, persistence, applying a fix, and the whole keyboard path — cycling, focus return, the live-region announcements. |
 | [test/rules.test.mjs](test/rules.test.mjs) | 87 | Style, clarity, punctuation and all four dialects. Weighted toward **false positives** — most of it asserts we stay quiet. |
 | [test/metrics.test.mjs](test/metrics.test.mjs) | 83 | Syllables (20/20 exact), Flesch scores checked against the published formulas, durations, the writing score. |
 | [test/underline.test.mjs](test/underline.test.mjs) | 63 | Offset→Range mapping, the measuring mirror, hit-test maths, lifecycle. |
-| [test/popup.test.mjs](test/popup.test.mjs) | 57 | The toolbar popup: what the per-site switch writes, and that pages no extension may touch say so instead of offering a dead control. |
-| [test/welcome.test.mjs](test/welcome.test.mjs) | 60 | The first-run page, including that **no fragment of an API key** can reach it, that its demo runs the real engine rather than a mock, and that live.js would actually attach to the demo box. |
+| [test/popup.test.mjs](test/popup.test.mjs) | 62 | The toolbar popup: what the per-site switch writes, and that pages no extension may touch say so instead of offering a dead control. |
+| [test/welcome.test.mjs](test/welcome.test.mjs) | 64 | The first-run page, including that **no fragment of an API key** can reach it, that its demo runs the real engine rather than a mock, and that live.js would actually attach to the demo box. |
 | [test/badge.test.mjs](test/badge.test.mjs) | 50 | The badge and document panel, including that its numbers come from the engine and not from a string. |
 | [test/settings-ui.test.mjs](test/settings-ui.test.mjs) | 44 | The other half of the settings page: provider switching, Show/Hide on the key fields, and what **Test connection** says for a good key, a rejected key, no key, the wrong model and a dead network. |
-| [test/dictionary.test.mjs](test/dictionary.test.mjs) | 108 | Spell checking. Weighted hard toward **false positives**: 22 kinds of text that must never be underlined — names, acronyms, code, paths, accented and non-Latin words, French prose — plus that the word list knows English and does not know typos, that suggestions rank sensibly, and that a half-delivered list is refused rather than used. |
-| [test/checker.test.mjs](test/checker.test.mjs) | 41 | Correctness rules, including the `a`/`an` acronym cases. Runs with **no word list loaded**, which is what proves the fallback path works. |
-| [test/worker.test.mjs](test/worker.test.mjs) | 46 | The service worker: first-install behaviour, frame election for the hotkey, the context menu, every one-shot message including serving the word list, and the streaming port including disconnect mid-stream. |
+| [test/dictionary.test.mjs](test/dictionary.test.mjs) | 115 | Spell checking. Weighted hard toward **false positives**: 22 kinds of text that must never be underlined — names, acronyms, code, paths, accented and non-Latin words, French prose — plus that the word list knows English and does not know typos, that suggestions rank sensibly, and that a half-delivered list is refused rather than used. |
+| [test/checker.test.mjs](test/checker.test.mjs) | 48 | Correctness rules, including the `a`/`an` acronym cases. Runs with **no word list loaded**, which is what proves the fallback path works. |
+| [test/worker.test.mjs](test/worker.test.mjs) | 48 | The service worker: first-install behaviour, frame election for the hotkey, the context menu, every one-shot message including serving the word list, and the streaming port including disconnect mid-stream. |
 | [test/options.test.mjs](test/options.test.mjs) | 36 | The real settings page: every field round-trips, and a save never destroys what it does not own. |
 | [test/dom.test.mjs](test/dom.test.mjs) | 21 | The content script against jsdom: capture, streaming, replacement. |
 | [test/providers.test.mjs](test/providers.test.mjs) | 17 | Gemini SSE parsing, JSON split across chunks, error mapping, safety blocks. |
 | [test/manifest.test.mjs](test/manifest.test.mjs) | 16 | What Chrome checks before it runs a line: every path the manifest names exists, no name in the tree is reserved, and each icon really is the size its filename claims. |
-| [test/geometry.html](test/geometry.html) | **90, in real Chrome** | Underline and badge **pixel positions**. |
+| [test/geometry.html](test/geometry.html) | **93, in real Chrome** | Underline and badge **pixel positions**. |
 | [test/flows.html](test/flows.html) | **47, in real Chrome** | The path a person actually takes: focus a field and let live.js decide for itself whether to attach, click a suggestion, watch the text change — and `execCommand` keeping Ctrl+Z working, which jsdom cannot judge at all. Also the whole word-list path end to end: live.js asking for it on focus, the real 275,000-word payload coming back, and the underline landing on the typo with real pixels under it. |
 
 ### Why there is a real-browser suite
@@ -540,9 +540,9 @@ jsdom also has no `document.execCommand`, so the suite exercises the **manual** 
 fallbacks. Chrome takes the `execCommand` path first because it preserves the native undo
 stack. Both matter; only the fallback is covered automatically.
 
-Desktop app (`cd desktop && python run_tests.py`, 236 checks across six suites; three of
+Desktop app (`cd desktop && python run_tests.py`, 262 checks across six suites; two of
 them skip unless the test window can take focus, which Windows refuses to a
-background process, so a run started from another window reports 233 and 2 skips): prompt parity with the extension
+background process, so a run started from another window reports 260 and 2 skips): prompt parity with the extension
 proved byte-for-byte against `extension/background/prompts.js`, all three providers against
 stubbed HTTP, the real tkinter panel driven end to end, a genuine synthetic
 `Ctrl+C`/`Ctrl+V` round trip against a live window, and a real Windows hotkey
@@ -613,10 +613,10 @@ If a key has ever left your machine, treat it as burned and
 - **Live underlines are browser-only.** The desktop app does not underline inside other
   Windows applications. That needs per-application UI Automation, a different and much
   larger problem than reading a DOM.
-- **The dictionary is a curated list, not a real one.** Around 130 misspellings and 220
-  dialect forms, chosen for frequency. A shipping product bundles Hunspell dictionaries.
-  Anything it does not know, it stays quiet about — it will miss errors rather than
-  invent them.
+- **The word list has no morphology engine.** It is 275,000 whole words, generated from
+  SCOWL, not a stem list plus affix rules the way Hunspell works. A word it has never
+  seen is a word it stays quiet about: it misses errors rather than inventing them, and
+  a capital letter is always enough to make it leave a word alone.
 - **No part-of-speech tagging.** This is the biggest structural gap against
   [Harper](#what-this-owes-to-harper), and it sets a hard ceiling. Any correction that
   depends on whether a word is a noun or a participle is left out: `built in`,

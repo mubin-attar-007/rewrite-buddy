@@ -38,6 +38,7 @@ const el = {
 /* Every switchable check, with a one-line reason so the list is readable
  * without knowing the rule ids. Order is roughly most to least used. */
 const RULES = [
+  ['spelling', 'Misspellings', 'checks every word against a 275,000-word list'],
   ['dialect', 'Regional spelling', 'colour vs color, organise vs organize'],
   ['punctuation', 'Punctuation', 'repeated marks, missing comma after “However”'],
   ['wordiness', 'Wordy phrases', '“in order to” becomes “to”'],

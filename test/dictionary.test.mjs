@@ -158,6 +158,10 @@ ok('the personal dictionary silences a word',
 ok('turning spelling off silences the whole pass',
    check('cloes daeal zzxqw', { disabledRules: ['spelling'] })
      .every((i) => i.type !== 'spelling'));
+// The point of the switch: the word list goes quiet, the rest keeps working.
+ok('and leaves the other checks alone',
+   check('cloes daeal zzxqw , really', { disabledRules: ['spelling'] })
+     .some((i) => i.type === 'style'));
 
 console.log('\n8. suggestions');
 const first = (word) => suggest(word)[0];
@@ -217,7 +221,35 @@ console.log('\n10. it stays fast enough to run on a keystroke');
   }
 }
 
-console.log('\n11. surviving the trip from the worker to a frame');
+console.log('\n11. a field full of words it does not know');
+{
+  /* The number of unknown words is unbounded, and searching for every one's
+   * correction took 1.7 seconds of blocked main thread -- on a 550ms typing
+   * debounce, so the tab stopped responding while you typed. The search is
+   * capped now and the rest are reported without a suggestion. */
+  const rnd = (n) => Array.from({ length: n },
+    () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join('');
+  for (const [label, text, budget] of [
+    ['19k of random 5-letter words', Array.from({ length: 3300 }, () => rnd(5)).join(' ').slice(0, 19000), 300],
+    ['19k of random 12-letter words', Array.from({ length: 1540 }, () => rnd(12)).join(' ').slice(0, 19000), 400],
+    ['19k of real typos', 'teh cloes wahts daeal quik adress mispell '.repeat(480).slice(0, 19000), 300],
+    ['19k of French', 'Je voudrais vous remercier pour votre message accompli pendant cette periode. '.repeat(250).slice(0, 19000), 300],
+  ]) {
+    const started = Date.now();
+    check(text);
+    const ms = Date.now() - started;
+    ok(`${label} in ${ms}ms (budget ${budget}ms)`, ms < budget, `${ms}ms`);
+  }
+  // Capping the search must not cap the checking.
+  const many = 'teh cloes wahts daeal quik adress mispell '.repeat(60);
+  const found = check(many).filter((i) => i.type === 'spelling');
+  ok(`every misspelling is still reported (${found.length} of them)`,
+     found.length > 300, String(found.length));
+  ok('the first ones still carry a suggestion',
+     found[0].replacements.length > 0, JSON.stringify(found[0]));
+}
+
+console.log('\n12. surviving the trip from the worker to a frame');
 {
   /* chrome.runtime.sendMessage serialises the reply, so the word list makes a
    * round trip through JSON on its way to each frame. This cannot be driven
@@ -252,7 +284,7 @@ console.log('\n11. surviving the trip from the worker to a frame');
      fresh.window.__rbChecker.loadDictionary(WORDS, WORD_COUNT) === WORD_COUNT);
 }
 
-console.log('\n12. the generated file itself');
+console.log('\n13. the generated file itself');
 {
   const tokens = WORDS.split(' ');
   ok(`${tokens.length} tokens, one per word`, tokens.length === WORD_COUNT);
