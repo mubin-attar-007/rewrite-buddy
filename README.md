@@ -489,8 +489,8 @@ npm test          # unit tests, then the real-browser pass
 npm run test:unit # jsdom only
 ```
 
-**1,873 checks in total** — 1,416 for the extension in jsdom, 140 in real headless Chrome,
-274 for the desktop app, 43 for the share-safety scanner. None need a network or an
+**1,934 checks in total** — 1,448 for the extension in jsdom, 140 in real headless Chrome,
+303 for the desktop app, 43 for the share-safety scanner. None need a network or an
 API key, and none talk to a model. One further suite is manual and does need a key:
 [the shipped exe through the real hotkey](#the-one-test-that-is-not-automatic).
 
@@ -499,16 +499,16 @@ API key, and none talk to a model. One further suite is manual and does need a k
 | [test/phrases.test.mjs](test/phrases.test.mjs) | 229 | The phrase corrections. Weighted hard toward **false positives**: correct prose that must not be touched, and the exact phrases left out because they need a parser. |
 | [test/tone.test.mjs](test/tone.test.mjs) | 156 | Tone. That it refuses to guess from too little text, never contradicts itself, and reads the same when the text triples in length. |
 | [test/goals.test.mjs](test/goals.test.mjs) | 127 | Goals. Proves they change what the checker actually reports, and that an explicit user switch always outranks a goal. |
-| [test/live.test.mjs](test/live.test.mjs) | 136 | The offset model, target selection, persistence, applying a fix, and the whole keyboard path — cycling, focus return, the live-region announcements. |
+| [test/live.test.mjs](test/live.test.mjs) | 159 | The offset model, target selection, persistence, applying a fix, and the whole keyboard path — cycling, focus return, the live-region announcements. |
 | [test/rules.test.mjs](test/rules.test.mjs) | 87 | Style, clarity, punctuation and all four dialects. Weighted toward **false positives** — most of it asserts we stay quiet. |
 | [test/metrics.test.mjs](test/metrics.test.mjs) | 83 | Syllables (20/20 exact), Flesch scores checked against the published formulas, durations, the writing score. |
 | [test/underline.test.mjs](test/underline.test.mjs) | 63 | Offset→Range mapping, the measuring mirror, hit-test maths, lifecycle. |
-| [test/popup.test.mjs](test/popup.test.mjs) | 62 | The toolbar popup: what the per-site switch writes, and that pages no extension may touch say so instead of offering a dead control. |
+| [test/popup.test.mjs](test/popup.test.mjs) | 67 | The toolbar popup: what the per-site switch writes, and that pages no extension may touch say so instead of offering a dead control. |
 | [test/welcome.test.mjs](test/welcome.test.mjs) | 64 | The first-run page, including that **no fragment of an API key** can reach it, that its demo runs the real engine rather than a mock, and that live.js would actually attach to the demo box. |
 | [test/badge.test.mjs](test/badge.test.mjs) | 50 | The badge and document panel, including that its numbers come from the engine and not from a string. |
 | [test/settings-ui.test.mjs](test/settings-ui.test.mjs) | 44 | The other half of the settings page: provider switching, Show/Hide on the key fields, and what **Test connection** says for a good key, a rejected key, no key, the wrong model and a dead network. |
 | [test/dictionary.test.mjs](test/dictionary.test.mjs) | 119 | Spell checking. Weighted hard toward **false positives**: 22 kinds of text that must never be underlined — names, acronyms, code, paths, accented and non-Latin words, French prose — plus that the word list knows English and does not know typos, that suggestions rank sensibly, and that a half-delivered list is refused rather than used. |
-| [test/checker.test.mjs](test/checker.test.mjs) | 56 | Correctness rules, including the `a`/`an` acronym cases. Runs with **no word list loaded**, which is what proves the fallback path works. |
+| [test/checker.test.mjs](test/checker.test.mjs) | 62 | Correctness rules, including the `a`/`an` acronym cases. Runs with **no word list loaded**, which is what proves the fallback path works. |
 | [test/worker.test.mjs](test/worker.test.mjs) | 48 | The service worker: first-install behaviour, frame election for the hotkey, the context menu, every one-shot message including serving the word list, and the streaming port including disconnect mid-stream. |
 | [test/options.test.mjs](test/options.test.mjs) | 36 | The real settings page: every field round-trips, and a save never destroys what it does not own. |
 | [test/dom.test.mjs](test/dom.test.mjs) | 21 | The content script against jsdom: capture, streaming, replacement. |
@@ -521,7 +521,8 @@ API key, and none talk to a model. One further suite is manual and does need a k
 
 [desktop/test_exe_smoke.py](desktop/test_exe_smoke.py) drives the **shipped exe**
 through the **real global hotkey**: it opens a Notepad window of its own, presses
-Ctrl+Alt+K, and checks that the panel appears, that Esc hands your clipboard back, and
+whichever hotkey the running app is configured with, and checks that the panel appears,
+that Esc hands your clipboard back, and
 that Ctrl+Enter puts the rewrite into the live window. Everything else tests the source
 in-process, which leaves a gap a PyInstaller build can fall through.
 
@@ -561,9 +562,9 @@ jsdom also has no `document.execCommand`, so the suite exercises the **manual** 
 fallbacks. Chrome takes the `execCommand` path first because it preserves the native undo
 stack. Both matter; only the fallback is covered automatically.
 
-Desktop app (`cd desktop && python run_tests.py`, 274 checks across six suites; two of
-them skip unless the test window can take focus, which Windows refuses to a
-background process, so a run started from another window reports 272 and 2 skips): prompt parity with the extension
+Desktop app (`cd desktop && python run_tests.py`, 303 checks across six suites; five of
+them need the test window to take focus, which Windows refuses to a background process,
+so a run started from another window reports 298 passed and 2 skips): prompt parity with the extension
 proved byte-for-byte against `extension/background/prompts.js`, all three providers against
 stubbed HTTP, the real tkinter panel driven end to end, a genuine synthetic
 `Ctrl+C`/`Ctrl+V` round trip against a live window, and a real Windows hotkey

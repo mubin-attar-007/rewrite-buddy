@@ -1,8 +1,9 @@
 """The shipped exe, driven through the real global hotkey. NOT in run_tests.py.
 
 This is the only test that exercises the product a user actually installs:
-dist/RewriteBuddy.exe, already running in the tray, reached by pressing
-Ctrl+Alt+K on a selection in another application. Everything else tests the
+dist/RewriteBuddy.exe, already running in the tray, reached by pressing the
+hotkey it is actually configured with -- Ctrl+Alt+K unless Settings says
+otherwise -- on a selection in another application. Everything else tests the
 source, in-process, with the Win32 calls stubbed or scoped to a window of its
 own. That leaves a real gap -- a PyInstaller build can differ from the source
 in ways no unit test can see -- and this closes it.
@@ -71,6 +72,13 @@ def guard():
     if ours():
         return
     front = winapi.window_title(winapi.get_foreground_window())
+    if winapi.foreground_pid() in pids:
+        # The rewrite panel is overrideredirect, so it has no title to match
+        # and would otherwise be reported as "the desktop holds focus" -- which
+        # sends the reader looking for a Windows problem that is not there.
+        raise SystemExit(
+            "  ABORT  Rewrite Buddy's own window has the foreground, not this "
+            "test's Notepad. Close the panel and run this again.")
     if front in ("Program Manager", "", None):
         # Nothing is really in front, and Windows refuses SetForegroundWindow
         # to a process that is not already there -- the same foreground lock
@@ -105,7 +113,14 @@ def guard_panel(pids):
             "Nothing was typed.")
 
 
-HOTKEY = winapi.Hotkey.parse(core.load_config()["hotkey"])
+try:
+    HOTKEY = winapi.Hotkey.parse(core.load_config()["hotkey"])
+except ValueError as e:
+    # Hotkey.parse raises a bare ValueError, and at module scope that is a
+    # traceback rather than something a reader can act on.
+    raise SystemExit(
+        f"  ABORT  the saved hotkey cannot be parsed ({e}). Fix it in "
+        "Settings, or delete it from config.json to get Ctrl+Alt+K back.")
 
 MODIFIER_KEYS = [
     (winapi.MOD_CONTROL, winapi.VK_CONTROL),
@@ -160,6 +175,30 @@ def wait_for_panel(pid: int, before: set, timeout: float = 5.0) -> set:
     return set()
 
 
+def document_is_selectable(timeout: float = 6.0) -> bool:
+    """Notepad can show its titled window a moment before the text is in it.
+
+    Ctrl+A on an empty buffer selects nothing, the hotkey then captures
+    nothing, and the app says "Nothing was copied" -- a confusing failure that
+    is not the app's fault. Rather than sleep a guessed two seconds, prove the
+    document is there using the same two keystrokes the rest of the test
+    relies on, and keep every one of them behind guard().
+    """
+    end = time.time() + timeout
+    while time.time() < end:
+        guard()
+        winapi.release_modifiers()
+        send_key(ord("A"), ctrl=True)
+        time.sleep(0.2)
+        guard()
+        send_key(ord("C"), ctrl=True)
+        time.sleep(0.3)
+        if (winapi.get_clipboard_text() or "").strip() == TYPO:
+            return True
+        time.sleep(0.4)
+    return False
+
+
 def refocus_notepad(pid: int) -> bool:
     for hwnd in winapi.visible_windows_for_pid(pid):
         winapi.focus_window(hwnd)
@@ -197,6 +236,11 @@ try:
     # it must not be recorded as one.
     guard()
     check("this test's own Notepad window is foreground", True)
+    if not document_is_selectable():
+        raise SystemExit(
+            "  ABORT  Notepad never showed the test document, so Ctrl+A would "
+            "select an empty buffer. Nothing further typed.")
+    check("Notepad has the document loaded and selectable", True)
 
     before = {pid: set(winapi.visible_windows_for_pid(pid)) for pid in pids}
 
