@@ -58,12 +58,20 @@ third.stop()
 t3.join(timeout=2)
 
 
+import os
+
 print("\n2. single-instance guard")
 import rewrite_buddy
-first_call = rewrite_buddy.already_running()
-second_call = rewrite_buddy.already_running()
+# A name of our own, not the real one. Against the real name this test would
+# pass or fail depending on whether the user has Rewrite Buddy open, which
+# tells us nothing about the guard itself.
+_name = f"Local\\RewriteBuddy_test_{os.getpid()}"
+first_call = rewrite_buddy.already_running(_name)
+second_call = rewrite_buddy.already_running(_name)
 check("first mutex claim reports free", first_call is False)
 check("second claim in the same process reports taken", second_call is True)
+check("the guard defaults to the name the app actually ships with",
+      rewrite_buddy.MUTEX_NAME == "Global\\RewriteBuddy_SingleInstance_v1")
 
 
 print("\n3. app wiring")

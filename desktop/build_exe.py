@@ -74,9 +74,37 @@ def make_icon() -> Path | None:
     return ICON
 
 
+def exe_is_locked() -> bool:
+    """Is the exe we are about to overwrite currently running?
+
+    Windows will not let anything replace a running executable, and PyInstaller
+    meets that as a PermissionError thirty lines deep in its own traceback --
+    which tells you nothing about the tray icon sitting in your taskbar.
+
+    Asked by opening the file for writing without writing anything. Windows
+    opens a running image with read sharing only, so this is refused for
+    exactly as long as the build would be. Renaming the file to itself is NOT
+    a usable probe: Windows allows it even while the file is running.
+    """
+    if not EXE.exists():
+        return False
+    try:
+        with open(EXE, "r+b"):
+            return False
+    except OSError:
+        return True
+
+
 def build() -> int:
     if not ENTRY.exists():
         print(f"ERROR: {ENTRY} not found")
+        return 1
+    if exe_is_locked():
+        print("ERROR: Rewrite Buddy is running, so its .exe cannot be replaced.\n"
+              f"       {EXE}\n"
+              "       Right-click the tray icon and choose Quit, then run this again.\n"
+              "       (A packaged build shows two processes of the same name: the\n"
+              "       PyInstaller loader and the app it starts. Quitting ends both.)")
         return 1
     try:
         import PyInstaller  # noqa: F401

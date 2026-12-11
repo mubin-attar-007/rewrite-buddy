@@ -346,5 +346,47 @@ finally:
         else:
             os.environ[n] = v
 
+print("\n10. the build refuses to start when the exe is running")
+# Windows will not replace a running executable. Without a pre-flight check
+# that arrives as a PermissionError thirty lines into a PyInstaller traceback,
+# which says nothing about the tray icon in your taskbar being the cause.
+import stat
+
+import build_exe
+
+_real_exe = build_exe.EXE
+try:
+    sandbox = Path(tempfile.mkdtemp(prefix="rb-lock-"))
+
+    build_exe.EXE = sandbox / "absent.exe"
+    check("no exe at all is not a lock", build_exe.exe_is_locked() is False)
+
+    writable = sandbox / "writable.exe"
+    writable.write_bytes(b"MZ")
+    build_exe.EXE = writable
+    check("a file we can write is not locked", build_exe.exe_is_locked() is False)
+
+    # The contract is "cannot be opened for writing". A running image is the
+    # reason that happens in practice; read-only is one we can actually create.
+    locked = sandbox / "locked.exe"
+    locked.write_bytes(b"MZ")
+    locked.chmod(stat.S_IREAD)
+    build_exe.EXE = locked
+    check("a file we cannot write reads as locked", build_exe.exe_is_locked() is True)
+
+    # Why the probe is an open() and not a rename. Renaming a file to its own
+    # name succeeds even when the file cannot be written at all, so the first
+    # version of this check passed happily and let the build fail anyway.
+    try:
+        locked.rename(locked)
+        renamed = True
+    except OSError:
+        renamed = False
+    check("renaming a file to itself would NOT have detected it", renamed is True)
+
+    locked.chmod(stat.S_IWRITE | stat.S_IREAD)
+finally:
+    build_exe.EXE = _real_exe
+
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

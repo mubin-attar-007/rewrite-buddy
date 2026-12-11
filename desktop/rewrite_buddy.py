@@ -55,10 +55,16 @@ def icon_candidates() -> list[Path]:
     return paths
 
 
-def already_running() -> bool:
+def already_running(name: str = MUTEX_NAME) -> bool:
+    """Is another process holding the single-instance mutex?
+
+    The name is a parameter so a test can claim one of its own: asserting on
+    the real name would mean the test passes or fails depending on whether the
+    user happens to have Rewrite Buddy open, which is no kind of test.
+    """
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.CreateMutexW.restype = ctypes.c_void_p
-    handle = kernel32.CreateMutexW(None, False, MUTEX_NAME)
+    handle = kernel32.CreateMutexW(None, False, name)
     if not handle:
         return False
     return ctypes.get_last_error() == 183  # ERROR_ALREADY_EXISTS
@@ -598,13 +604,26 @@ def doctor() -> int:
         line("API key", True, "not needed for Ollama")
 
     print("\nHotkey")
+    # Asked once, and before the probe: a second call would see this very
+    # process holding the mutex and answer yes whatever the truth.
+    running_elsewhere = already_running()
     try:
         hk = winapi.Hotkey.parse(cfg["hotkey"])
         listener = winapi.HotkeyListener(hk, lambda: None)
         t = threading.Thread(target=listener.run, daemon=True)
         t.start()
         got = listener.wait_until_ready(timeout=2.0)
-        line(f"{hk.label} available", got, "" if got else (listener.error or "in use"))
+        if got:
+            line(f"{hk.label} available", True)
+        elif running_elsewhere:
+            # The likeliest moment to run --doctor is while the app is open and
+            # something seems wrong. Reporting "another program is using your
+            # hotkey" then is both a failure and a lie: the other program is
+            # us, and the hotkey is working exactly as it should.
+            note(f"{hk.label}", "held by the copy of Rewrite Buddy already running "
+                                "-- that is what you press")
+        else:
+            line(f"{hk.label} available", False, listener.error or "in use")
         listener.stop()
         t.join(timeout=1.5)
     except ValueError as e:
