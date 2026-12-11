@@ -489,7 +489,7 @@ npm test          # unit tests, then the real-browser pass
 npm run test:unit # jsdom only
 ```
 
-**1,750 checks in total** — 1,340 for the extension in jsdom, 126 in real headless Chrome,
+**1,761 checks in total** — 1,340 for the extension in jsdom, 137 in real headless Chrome,
 241 for the desktop app, 43 for the share-safety scanner. None need a network or an
 API key, and none talk to a model.
 
@@ -514,7 +514,7 @@ API key, and none talk to a model.
 | [test/providers.test.mjs](test/providers.test.mjs) | 17 | Gemini SSE parsing, JSON split across chunks, error mapping, safety blocks. |
 | [test/manifest.test.mjs](test/manifest.test.mjs) | 16 | What Chrome checks before it runs a line: every path the manifest names exists, no name in the tree is reserved, and each icon really is the size its filename claims. |
 | [test/geometry.html](test/geometry.html) | **90, in real Chrome** | Underline and badge **pixel positions**. |
-| [test/flows.html](test/flows.html) | **36, in real Chrome** | The path a person actually takes: focus a field and let live.js decide for itself whether to attach, click a suggestion, watch the text change — and `execCommand` keeping Ctrl+Z working, which jsdom cannot judge at all. |
+| [test/flows.html](test/flows.html) | **47, in real Chrome** | The path a person actually takes: focus a field and let live.js decide for itself whether to attach, click a suggestion, watch the text change — and `execCommand` keeping Ctrl+Z working, which jsdom cannot judge at all. Also the whole word-list path end to end: live.js asking for it on focus, the real 275,000-word payload coming back, and the underline landing on the typo with real pixels under it. |
 
 ### Why there is a real-browser suite
 

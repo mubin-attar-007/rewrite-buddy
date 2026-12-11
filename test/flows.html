@@ -49,8 +49,39 @@
       },
       onChanged: { addListener: () => {} },
     },
-    runtime: { onMessage: { addListener: () => {} } },
+    runtime: {
+      onMessage: { addListener: () => {} },
+      /* Stands in for the service worker, which a harness page has no way to
+       * start, and serves the REAL word list rather than a stand-in: live.js
+       * asks for one on the first focus anywhere on this page, so a short
+       * stand-in would make every ordinary word on it unknown and every later
+       * assertion meaningless. */
+      sendMessage: async (msg) => {
+        if (msg && msg.type === 'rewrite-buddy:dictionary') {
+          DICTIONARY_ASKED++;
+          const d = await DICTIONARY;
+          return { ok: true, words: d.WORDS, count: d.WORD_COUNT };
+        }
+        return { ok: true };
+      },
+    },
   };
+  let DICTIONARY_ASKED = 0;
+  /* dictionary.js is an ES module and this page is a file:// URL, where Chrome
+   * refuses module scripts. So it is fetched as text and its two consts are
+   * read out -- which also means the decoder under test is the real one. */
+  const DICTIONARY = (async () => {
+    try {
+      const response = await fetch('../extension/background/dictionary.js');
+      const src = await response.text();
+      const read = new Function(
+        src.replace(/\bexport\s+const\b/g, 'const')
+        + '\n;return { WORDS, WORD_COUNT };');
+      return read();
+    } catch (e) {
+      return { WORDS: '', WORD_COUNT: 0, error: String((e && e.message) || e) };
+    }
+  })();
 </script>
 
 <script src="../extension/content/rules.js"></script>
@@ -233,6 +264,55 @@ try {
   check('the number matches the issue count',
     Number(badgeText) === api._state().issueCount,
     `${badgeText} vs ${api._state().issueCount}`);
+
+  log('\n== the word list arrives from the worker and gets drawn ==');
+  {
+    /* Everything jsdom cannot judge about this path: that live.js really asks
+     * on focus, that the decoder accepts what comes back, and that an unknown
+     * word ends up as a mark with real pixels under it. */
+    const loaded = await DICTIONARY;
+    check('the shipped word list could be read at all', !loaded.error,
+      loaded.error || '');
+
+    const box = document.createElement('textarea');
+    box.style.cssText = 'width:460px;height:90px;font:14px/1.5 monospace';
+    document.body.appendChild(box);
+    box.value = 'The quick brown fox cloes over the lazy dog.';
+    box.focus();
+    await wait(900);
+
+    check('live.js asked the worker for the word list', DICTIONARY_ASKED >= 1,
+      String(DICTIONARY_ASKED));
+    check('the checker accepted it', C.hasDictionary() === true);
+    check('all 275k words of it arrived', loaded.WORD_COUNT > 250000,
+      String(loaded.WORD_COUNT));
+    check('an ordinary word is known', C.isKnown('quick') === true);
+    check('a typo is not', C.isKnown('cloes') === false);
+    check('and it knows how to fix it', C.suggest('cloes')[0] === 'close',
+      JSON.stringify(C.suggest('cloes')));
+
+    const flagged = api._state().issueCount;
+    check('the typo is the only thing flagged in a correct sentence',
+      flagged === 1, String(flagged));
+    check('and it is drawn', marks() >= 1, String(marks()));
+
+    /* The mark has to sit over the word, not at the origin -- the one thing
+     * only a real browser can tell us. */
+    let box2 = null;
+    for (const r of allRoots()) {
+      const m = r.querySelector('.rb-mark, [data-rb-mark], .mark');
+      if (m) { box2 = m.getBoundingClientRect(); break; }
+    }
+    check('the mark has a real width', !!box2 && box2.width > 4,
+      box2 ? `${box2.width.toFixed(1)}px` : 'no mark');
+    check('the mark is positioned inside the field',
+      !!box2 && box2.left > box.getBoundingClientRect().left,
+      box2 ? `${box2.left.toFixed(0)} vs ${box.getBoundingClientRect().left.toFixed(0)}` : '');
+
+    api.detach();
+    box.remove();
+    await wait(100);
+  }
 
   log('\n== detaching cleans up after itself ==');
   api.detach();

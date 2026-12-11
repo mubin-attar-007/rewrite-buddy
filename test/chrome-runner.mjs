@@ -48,6 +48,13 @@ export function runPage(pageFile, { what = 'this' } = {}) {
       '--force-device-scale-factor=1', '--window-size=1200,900',
       '--user-data-dir=' + profile,
       '--virtual-time-budget=30000',
+      /* Lets a file:// page fetch its sibling files, which is how flows.html
+       * gets hold of the real 1.4MB word list. A stub list is not an option
+       * there: live.js asks for one on the first focus anywhere on the page,
+       * so a short stand-in would make every ordinary word unknown and every
+       * later assertion on that page meaningless. Safe here because the
+       * profile is a throwaway directory and the page is ours. */
+      '--allow-file-access-from-files',
       '--dump-dom',
       'file:///' + pageFile.replace(/\\/g, '/'),
     ], { encoding: 'utf8', timeout: 90_000, stdio: ['ignore', 'pipe', 'pipe'] });
