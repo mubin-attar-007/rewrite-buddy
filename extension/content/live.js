@@ -709,7 +709,15 @@
         dictionaryAsked = false;
         return;
       }
-      if (!words || !engine.loadDictionary(words, count)) return;
+      if (!words || !engine.loadDictionary(words, count)) {
+        /* A reply arrived but carried no usable list: a worker that died
+         * mid-send answers with nothing, and loadDictionary refuses a delivery
+         * whose word count does not match. Clearing the flag lets the next
+         * focus try again, instead of leaving this frame on the typo table for
+         * as long as the page stays open. */
+        dictionaryAsked = false;
+        return;
+      }
       // Re-check what is already on screen, so underlines appear for the text
       // the user had typed before the list landed.
       if (attached) runCheck();
@@ -862,13 +870,28 @@
     if (enabled) start();
   });
 
+  /* What a check actually depends on. Compared across a settings change to
+   * tell "the user switched a rule off" from "we just saved a dismissal". */
+  const checkSignature = () => JSON.stringify([checkOptions, toneOn, goals]);
+
   try {
     chrome.storage.onChanged.addListener((changes, area) => {
       if (area !== 'local' || !changes.settings) return;
+      const before = checkSignature();
       loadPrefs().then((on) => {
-        if (on === enabled) return;
-        enabled = on;
-        if (enabled) start(); else stop();
+        if (on !== enabled) {
+          enabled = on;
+          if (enabled) start(); else stop();
+          return;
+        }
+        /* The master switch did not move, but a rule, the dialect, the goal
+         * profile or the personal dictionary may have. loadPrefs has already
+         * refreshed checkOptions -- but the underlines on screen were drawn
+         * with the old settings and would stay wrong until the next keystroke,
+         * which reads as "switching that off did nothing". Dismissals and
+         * dictionary adds are applied where they happen, and a dismissal does
+         * not change this signature, so it costs no extra pass. */
+        if (enabled && attached && checkSignature() !== before) runCheck();
       });
     });
   } catch { /* no storage events in tests */ }

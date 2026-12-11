@@ -22,7 +22,9 @@ function check(name, cond, extra = '') {
   else { fail++; console.log('  FAIL  ' + name + (extra ? '  <- ' + extra : '')); }
 }
 
-function boot(bodyHtml, { settings = {}, dictionary = null, workerFails = false } = {}) {
+function boot(bodyHtml, {
+  settings = {}, dictionary = null, dictionaryCount = undefined, workerFails = false,
+} = {}) {
   const dom = new JSDOM(`<!DOCTYPE html><body>${bodyHtml}</body>`, {
     runScripts: 'outside-only', pretendToBeVisual: true, url: 'https://example.test/',
   });
@@ -44,7 +46,9 @@ function boot(bodyHtml, { settings = {}, dictionary = null, workerFails = false 
       sendMessage: async (msg) => {
         asked.push(msg);
         if (workerFails) throw new Error('no receiving end');
-        if (msg?.type === 'rewrite-buddy:dictionary') return { ok: true, words: dictionary || '' };
+        if (msg?.type === 'rewrite-buddy:dictionary') {
+          return { ok: true, words: dictionary || '', count: dictionaryCount };
+        }
         return { ok: true };
       },
     },
@@ -617,6 +621,63 @@ console.log('\n== the word list is fetched from the worker, once, on demand ==')
     asked.length >= 1 && api._state().attachedTag !== null);
   check('and the typo table still catches what it can',
     api._state().issueCount >= 1, String(api._state().issueCount));
+  /* The retry matters because a frame that gives up is stuck on the typo table
+     until the page is reloaded, and nothing on screen says why. */
+  const first = asked.length;
+  api.detach();
+  api.attach({ kind: 'field', el: ta });
+  await tick(30);
+  check('a frame that got nothing asks again on the next focus',
+    asked.length > first, `${first} -> ${asked.length}`);
+}
+{
+  /* A truncated list is the dangerous delivery: a partial word list underlines
+     real words. loadDictionary refuses it -- and this frame must then be free
+     to ask again rather than silently keeping the typo table for good. */
+  const { window, asked } = boot('<textarea id="t">the cat sat</textarea>',
+                                 { dictionary: '00cat 01sat 02the', dictionaryCount: 9999 });
+  const api = window.__rbLiveApi;
+  const ta = window.document.getElementById('t');
+  await tick();
+  api.attach({ kind: 'field', el: ta });
+  await tick(30);
+  check('a short delivery is refused', window.__rbChecker.hasDictionary() === false);
+  const first = asked.length;
+  api.detach();
+  api.attach({ kind: 'field', el: ta });
+  await tick(30);
+  check('and the frame tries again later', asked.length > first, `${first} -> ${asked.length}`);
+}
+
+console.log('\n== a settings change repaints what is already on screen ==');
+{
+  /* Switching a rule off in the options page while a tab sits in the
+     background: the underline has to go when the tab comes back, not on the
+     next keystroke. "Switching that off did nothing" is how this reads. */
+  const { window, store, changeListeners } = boot(
+    '<textarea id="t">This is basically fine.</textarea>');
+  const api = window.__rbLiveApi;
+  const ta = window.document.getElementById('t');
+  await tick();
+  api.attach({ kind: 'field', el: ta });
+  api.runCheck();
+  const before = api._state().issueCount;
+  check('the filler word is flagged to start with', before >= 1, String(before));
+
+  store.settings = { disabledRules: ['filler'] };
+  changeListeners.forEach((f) => f({ settings: { newValue: store.settings } }, 'local'));
+  await tick(30);
+  check('turning the rule off clears the underline without a keystroke',
+    api._state().issueCount < before, `${before} -> ${api._state().issueCount}`);
+
+  /* Saving a dismissal writes the same key. Re-checking then would undo the
+     work the dismissal just did, so the signature has to ignore it. */
+  const now = api._state().issueCount;
+  store.settings = { disabledRules: ['filler'], ignoredIssues: ['style:something'] };
+  changeListeners.forEach((f) => f({ settings: { newValue: store.settings } }, 'local'));
+  await tick(30);
+  check('saving a dismissal does not disturb the current underlines',
+    api._state().issueCount === now, `${now} -> ${api._state().issueCount}`);
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);
