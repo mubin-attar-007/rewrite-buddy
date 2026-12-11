@@ -438,7 +438,7 @@ npm test          # unit tests, then the real-browser pass
 npm run test:unit # jsdom only
 ```
 
-**1,620 checks in total** — 1,223 for the extension in jsdom, 126 in real headless Chrome,
+**1,625 checks in total** — 1,228 for the extension in jsdom, 126 in real headless Chrome,
 228 for the desktop app, 43 for the share-safety scanner. None need a network or an
 API key, and none talk to a model.
 
@@ -452,7 +452,7 @@ API key, and none talk to a model.
 | [test/metrics.test.mjs](test/metrics.test.mjs) | 83 | Syllables (20/20 exact), Flesch scores checked against the published formulas, durations, the writing score. |
 | [test/underline.test.mjs](test/underline.test.mjs) | 63 | Offset→Range mapping, the measuring mirror, hit-test maths, lifecycle. |
 | [test/popup.test.mjs](test/popup.test.mjs) | 57 | The toolbar popup: what the per-site switch writes, and that pages no extension may touch say so instead of offering a dead control. |
-| [test/welcome.test.mjs](test/welcome.test.mjs) | 55 | The first-run page, including that **no fragment of an API key** can reach it, that its demo runs the real engine rather than a mock, and that live.js would actually attach to the demo box. |
+| [test/welcome.test.mjs](test/welcome.test.mjs) | 60 | The first-run page, including that **no fragment of an API key** can reach it, that its demo runs the real engine rather than a mock, and that live.js would actually attach to the demo box. |
 | [test/badge.test.mjs](test/badge.test.mjs) | 50 | The badge and document panel, including that its numbers come from the engine and not from a string. |
 | [test/settings-ui.test.mjs](test/settings-ui.test.mjs) | 44 | The other half of the settings page: provider switching, Show/Hide on the key fields, and what **Test connection** says for a good key, a rejected key, no key, the wrong model and a dead network. |
 | [test/checker.test.mjs](test/checker.test.mjs) | 41 | Correctness rules, including the `a`/`an` acronym cases. |

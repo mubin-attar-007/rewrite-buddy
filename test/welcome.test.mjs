@@ -115,8 +115,8 @@ console.log('\n== the hotkey shown is the real one ==');
 }
 {
   const { $ } = await open({ shortcut: '' });
-  check('an unassigned hotkey is not faked',
-    /not set/.test($('hotkey').textContent), $('hotkey').textContent);
+  check('an unassigned hotkey is not faked as a real key',
+    $('hotkey').hidden === true, $('hotkey').textContent);
 }
 {
   const { $ } = await open({ commandsThrow: true });
@@ -212,14 +212,21 @@ console.log('\n== an unassigned shortcut is explained, not mumbled ==');
   const { $ } = await open({ shortcut: 'Ctrl+Shift+K' });
   check('an assigned shortcut is shown as a key', $('hotkey').textContent === 'Ctrl+Shift+K');
   check('no "set one" prompt when there is nothing to fix', $('nohotkey').hidden === true);
-  check('the key cap looks like a key', !$('hotkey').classList.contains('unset'));
+  check('the key cap is the thing shown, not the fallback phrase',
+    $('hotkey').hidden === false && $('hotkeyalt').hidden === true);
 }
 {
   const { $, opened } = await open({ shortcut: '' });
-  check('an unassigned shortcut does not pretend to be a key',
-    !/\(not set\)/.test($('hotkey').textContent), JSON.stringify($('hotkey').textContent));
-  check('it is marked as unset so it is not styled as pressable',
-    $('hotkey').classList.contains('unset'));
+  check('the key cap is taken out of the sentence entirely', $('hotkey').hidden === true);
+  check('a readable phrase takes its place', $('hotkeyalt').hidden === false);
+  /* textContent includes hidden nodes; a browser renders none of them. Read
+     what a person would actually see. */
+  const visible = [...$('hotkeyalt').parentElement.childNodes]
+    .filter((n) => !(n.nodeType === 1 && n.hidden))
+    .map((n) => n.textContent).join('').replace(/\s+/g, ' ');
+  check('so the sentence still parses',
+    /press a shortcut you choose to rewrite it/.test(visible), visible.slice(0, 90));
+  check('and the key cap contributes nothing to it', !/Ctrl/.test(visible), visible.slice(0, 90));
   check('the page explains why there is no shortcut', $('nohotkey').hidden === false);
   check('the explanation names the likely cause',
     /another extension/i.test($('nohotkey').textContent), $('nohotkey').textContent.trim());
@@ -230,7 +237,22 @@ console.log('\n== an unassigned shortcut is explained, not mumbled ==');
 {
   const { $ } = await open({ commandsThrow: true });
   check('if the commands API is unavailable it still shows something',
-    $('hotkey').textContent.trim().length > 0, $('hotkey').textContent);
+    $('hotkey').textContent.trim().length > 0 && $('hotkey').hidden === false,
+    $('hotkey').textContent);
+}
+/* A key with no shortcut to press is not "ready to use". Saying both on the
+   same screen is the kind of contradiction a reader trusts less than silence. */
+{
+  const { $ } = await open({ shortcut: '', settings: { provider: 'gemini', gemini: { apiKey: FAKE_KEY } } });
+  check('with a key but no shortcut, it does not claim the hotkey is ready',
+    !/ready to use/.test($('keystate').textContent), $('keystate').textContent);
+  check('it names what is actually missing',
+    /shortcut/i.test($('keystate').textContent), $('keystate').textContent);
+}
+{
+  const { $ } = await open({ shortcut: 'Ctrl+Shift+K', settings: { provider: 'gemini', gemini: { apiKey: FAKE_KEY } } });
+  check('with both, it does say the hotkey is ready',
+    /ready to use/.test($('keystate').textContent), $('keystate').textContent);
 }
 
 /* The bug this exists to prevent: every check above passed while the demo box
