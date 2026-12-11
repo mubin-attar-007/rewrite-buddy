@@ -20,9 +20,13 @@ function check(name, cond, extra = '') {
    A cache-busting query gives each scenario its own evaluation. */
 let bust = 0;
 
+const MANIFEST = JSON.parse(
+  fs.readFileSync(new URL('../extension/manifest.json', import.meta.url), 'utf8'));
+
 async function open({ url = 'https://example.com/page', settings = {},
                       status = { ok: true, enabled: true, attached: true, issues: 3 },
-                      statusThrows = false, shortcut = 'Ctrl+Shift+K' } = {}) {
+                      statusThrows = false, injectFails = false,
+                      shortcut = 'Ctrl+Shift+K' } = {}) {
   const dom = new JSDOM(HTML, { url: 'chrome-extension://test/popup/popup.html' });
   globalThis.window = dom.window;
   globalThis.document = dom.window.document;
@@ -30,6 +34,7 @@ async function open({ url = 'https://example.com/page', settings = {},
 
   const store = { settings: { ...settings } };
   const opened = [];
+  const injected = [];
   let closed = false;
   dom.window.close = () => { closed = true; };
 
@@ -43,19 +48,31 @@ async function open({ url = 'https://example.com/page', settings = {},
     tabs: {
       query: async () => ([{ id: 7, url }]),
       sendMessage: async () => {
-        if (statusThrows) throw new Error('no receiver');
+        // A tab with no content script refuses the first ask and answers the
+        // second, once the popup has injected the engine into it.
+        if (statusThrows && !injected.length) throw new Error('no receiver');
         return status;
       },
       create: (opts) => opened.push(opts.url),
     },
+    scripting: {
+      executeScript: async (o) => {
+        if (injectFails) throw new Error('cannot access contents of the page');
+        injected.push(o);
+        return [];
+      },
+    },
     commands: { getAll: async () => ([{ name: 'rewrite-selection', shortcut }]) },
-    runtime: { openOptionsPage: () => opened.push('options') },
+    runtime: {
+      openOptionsPage: () => opened.push('options'),
+      getManifest: () => MANIFEST,
+    },
   };
 
   await import(`../extension/popup/popup.js?v=${++bust}`);
   await new Promise((r) => setTimeout(r, 25));
   const $ = (id) => dom.window.document.getElementById(id);
-  return { dom, $, store, opened, isClosed: () => closed };
+  return { dom, $, store, opened, injected, isClosed: () => closed };
 }
 
 console.log('\n== an ordinary page ==');
@@ -190,11 +207,28 @@ console.log('\n== the live count comes from the page ==');
     $('count').textContent);
 }
 {
-  // The commonest confusing case: the extension was reloaded, so the already-open
-  // page has no content script. Telling the user to reload beats showing nothing.
-  const { $ } = await open({ statusThrows: true, url: 'https://example.com/' });
-  check('a page with no content script says to reload it',
+  /* The commonest confusing case: the extension was just installed or reloaded,
+     so an already-open page has no content script. Telling the user to reload
+     it was honest but needless -- opening the popup grants activeTab, so the
+     engine can simply be put there. */
+  const { $, injected } = await open({ statusThrows: true, url: 'https://example.com/' });
+  check('a page with no content script gets the engine injected',
+    injected.length === 1, JSON.stringify(injected));
+  check('and the whole engine, not just the panel',
+    JSON.stringify(injected[0]?.files) === JSON.stringify(MANIFEST.content_scripts.flatMap((s) => s.js)),
+    JSON.stringify(injected[0]?.files));
+  check('so the real count is shown instead of an instruction',
+    $('count').textContent === '3 suggestions', $('count').textContent);
+}
+{
+  // A page nothing may be injected into -- the browser's own, a PDF viewer -- is
+  // where the instruction still belongs.
+  const { $, injected } = await open({
+    statusThrows: true, injectFails: true, url: 'https://example.com/',
+  });
+  check('a page that cannot be scripted still says to reload it',
     $('count').textContent === 'reload the page', $('count').textContent);
+  check('and nothing was injected into it', injected.length === 0);
 }
 
 console.log('\n== the tone row ==');
@@ -266,6 +300,8 @@ console.log('\n== what the popup does NOT do ==');
     !/innerHTML|insertAdjacentHTML/.test(src));
   check('it needs no standing tabs permission beyond activeTab',
     !/chrome\.tabs\.(?!query|sendMessage|create)/.test(src));
+  check('the injected list comes from the manifest, never typed out here',
+    /getManifest\(\)\s*\.content_scripts/.test(src));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

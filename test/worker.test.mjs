@@ -22,6 +22,9 @@ const calls = { menusCreated: [], menusRemoved: 0, tabsCreated: [], sent: [], ex
 let STORE = { settings: {} };
 let scriptResult = [];
 let sendShouldThrow = false;
+// The real manifest, so the worker and the manifest cannot drift apart.
+const MANIFEST = JSON.parse(
+  fs.readFileSync(new URL('../extension/manifest.json', import.meta.url), 'utf8'));
 
 globalThis.chrome = {
   runtime: {
@@ -30,6 +33,7 @@ globalThis.chrome = {
     onMessage: { addListener: (f) => L.message.push(f) },
     onConnect: { addListener: (f) => L.connect.push(f) },
     getURL: (p) => `chrome-extension://testid/${p}`,
+    getManifest: () => MANIFEST,
     openOptionsPage: () => { calls.optionsOpened++; },
   },
   contextMenus: {
@@ -124,6 +128,14 @@ await new Promise((r) => setTimeout(r, 0));
 check('it injects the content script when the message bounces',
   calls.executed.some((e) => (e.files || []).includes('content/content.js')),
   JSON.stringify(calls.executed));
+/* The panel alone is not enough: a tab older than the extension would get the
+   hotkey working and no underlines until the user reloaded it. */
+check('it injects every content script the manifest declares, in order',
+  JSON.stringify(calls.executed.find((e) => e.files)?.files)
+    === JSON.stringify(MANIFEST.content_scripts.flatMap((s) => s.js)),
+  JSON.stringify(calls.executed.find((e) => e.files)?.files));
+check('which includes the live checker',
+  (calls.executed.find((e) => e.files)?.files || []).includes('content/live.js'));
 check('and then tries again', calls.sent.length === 2, String(calls.sent.length));
 sendShouldThrow = false;
 

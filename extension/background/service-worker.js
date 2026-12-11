@@ -5,6 +5,17 @@ import { WORDS, WORD_COUNT } from './dictionary.js';
 
 const MENU_ID = 'rewrite-buddy-open';
 
+/* Read from the manifest rather than listed again here, so a file added to the
+ * content scripts cannot be forgotten on this side.
+ *
+ * Chrome injects content scripts only as pages load, so every tab that was
+ * already open when the extension was installed, reloaded or updated has none
+ * of them. This list is what gets injected on demand. Injecting only the panel
+ * -- which is what this used to do -- made the hotkey work on such a tab while
+ * the live underlining stayed dead until the user reloaded the page. */
+const CONTENT_FILES = chrome.runtime.getManifest()
+  .content_scripts.flatMap((s) => s.js);
+
 /* ------------------------------- lifecycle -------------------------------- */
 
 function installMenu() {
@@ -110,7 +121,7 @@ async function deliver(tabId, frameId, msg) {
   try {
     await chrome.scripting.executeScript({
       target: { tabId, frameIds: [frameId] },
-      files: ['content/content.js']
+      files: CONTENT_FILES
     });
     await chrome.tabs.sendMessage(tabId, msg, { frameId });
   } catch (e) {

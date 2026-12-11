@@ -80,11 +80,16 @@
   </footer>
 </main>
 
-<!-- The same modules the content script loads, so the demo above is the real
-     engine rather than a mock-up of it. -->
+<!-- Every module the content script loads, in the manifest's order, so the
+     demo above is the real engine rather than a mock-up of it. content.js is
+     the rewrite panel, which belongs to the hotkey and not to this page.
+     test/welcome.test.mjs fails if this list and the manifest drift apart. -->
 <script src="../content/rules.js"></script>
+<script src="../content/phrases.js"></script>
 <script src="../content/checker.js"></script>
 <script src="../content/metrics.js"></script>
+<script src="../content/tone.js"></script>
+<script src="../content/goals.js"></script>
 <script src="../content/underline.js"></script>
 <script src="../content/badge.js"></script>
 <script src="../content/live.js"></script>

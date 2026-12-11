@@ -64,8 +64,26 @@ if (BLOCKED.test(url) || !host) {
 /* The content script owns the current issue list, so ask it. It will not
  * answer on a page where it never loaded, which is not an error. */
 if (host && !BLOCKED.test(url) && tab?.id != null) {
+  /* Chrome injects content scripts only as pages load, so a tab that was
+   * already open when the extension was installed or reloaded has none. Rather
+   * than send the user off to reload it, put the engine there: opening this
+   * popup is itself what grants activeTab, and this is the same list the
+   * service worker injects when the hotkey lands on such a tab. */
+  async function askAgainAfterInjecting() {
+    await chrome.scripting.executeScript({
+      target: { tabId: tab.id, allFrames: true },
+      files: chrome.runtime.getManifest().content_scripts.flatMap((s) => s.js),
+    });
+    return chrome.tabs.sendMessage(tab.id, { type: 'rewrite-buddy:status' });
+  }
+
   try {
-    const status = await chrome.tabs.sendMessage(tab.id, { type: 'rewrite-buddy:status' });
+    let status = null;
+    try {
+      status = await chrome.tabs.sendMessage(tab.id, { type: 'rewrite-buddy:status' });
+    } catch {
+      status = await askAgainAfterInjecting();
+    }
     if (status?.ok) {
       el.count.hidden = false;
       if (!status.enabled) {
@@ -109,7 +127,8 @@ if (host && !BLOCKED.test(url) && tab?.id != null) {
       }
     }
   } catch {
-    // No receiver: the page predates the extension being loaded or reloaded.
+    /* Not scriptable after all -- a PDF, a page the browser reserves, or an
+     * extension whose injection the site blocked. Nothing else to offer. */
     el.count.hidden = false;
     el.count.textContent = 'reload the page';
   }

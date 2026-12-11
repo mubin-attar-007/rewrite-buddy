@@ -142,15 +142,30 @@ console.log('\n== buttons ==');
     opened.includes('chrome://extensions/shortcuts'), JSON.stringify(opened));
 }
 
+/* The content scripts the engine is made of, straight from the manifest, minus
+   the rewrite panel: that one belongs to the hotkey, not to this page. */
+const ENGINE = JSON.parse(
+  fs.readFileSync(new URL('../extension/manifest.json', import.meta.url), 'utf8'))
+  .content_scripts.flatMap((s) => s.js)
+  .filter((f) => !f.endsWith('content.js'))
+  .map((f) => f.split('/').pop());
+
 console.log('\n== the demo is driven by the real engine, not a mock ==');
 {
   const scripts = [...new JSDOM(HTML).window.document.querySelectorAll('script[src]')]
     .map((s) => s.getAttribute('src'));
-  for (const mod of ['rules.js', 'checker.js', 'metrics.js', 'underline.js', 'badge.js', 'live.js']) {
+  /* Driven by the manifest, not a list typed here. The page used to load six
+     of the engine's nine modules, which left the demo quietly missing the
+     phrase corrections and the tone read -- a demo that is not the product. */
+  for (const mod of ENGINE) {
     check(`the page loads the real ${mod}`,
       scripts.some((s) => s.endsWith('/' + mod) && s.includes('content')),
       JSON.stringify(scripts));
   }
+  check('and nothing the content script does not load',
+    scripts.filter((s) => s.includes('/content/'))
+      .every((s) => ENGINE.some((mod) => s.endsWith('/' + mod))),
+    JSON.stringify(scripts));
   check('the content modules load before welcome.js',
     scripts.findIndex((s) => s.endsWith('/live.js')) < scripts.findIndex((s) => s.endsWith('welcome.js')),
     JSON.stringify(scripts));
@@ -277,7 +292,7 @@ console.log('\n== the demo box is one the engine will actually attach to ==');
   globalThis.window = w;
   globalThis.document = w.document;
   let loadError = null;
-  for (const f of ['rules.js', 'checker.js', 'metrics.js', 'underline.js', 'badge.js', 'live.js']) {
+  for (const f of ENGINE) {
     try {
       w.eval(fs.readFileSync(new URL(`../extension/content/${f}`, import.meta.url), 'utf8'));
     } catch (e) { loadError = `${f}: ${e.message}`; break; }
