@@ -323,10 +323,16 @@ finally:
     time.sleep(0.5)
     if real_clipboard is not None:
         winapi.set_clipboard_text(real_clipboard)
-    try:
-        os.remove(DOC)
-    except OSError:
-        pass
+    # taskkill returns before Windows has released the file handle, so a single
+    # attempt loses the race and leaves the scratch file in %TEMP% for good.
+    for _ in range(20):
+        try:
+            os.remove(DOC)
+            break
+        except FileNotFoundError:
+            break
+        except OSError:
+            time.sleep(0.25)
 
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)
