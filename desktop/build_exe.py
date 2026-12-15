@@ -40,6 +40,19 @@ EXE = DIST / "RewriteBuddy.exe"
 HIDDEN_IMPORTS = [
     "pystray._win32",        # chosen at run time, so analysis cannot see it
     "PIL._tkinter_finder",   # PIL reaches tkinter through this shim
+    "dukpy",                 # imported only when live underlining is on
+    "_dukpy",                # dukpy's compiled half
+]
+
+# The checking engine, shipped as its own source. These are the extension's
+# files, read from the extension, so there is one copy in the repository and
+# the desktop app cannot drift away from the browser one. They are checked for
+# by --check, because an exe without them underlines nothing and says nothing.
+ENGINE_FILES = [
+    (ROOT / "extension" / "content" / "rules.js", "engine"),
+    (ROOT / "extension" / "content" / "phrases.js", "engine"),
+    (ROOT / "extension" / "content" / "checker.js", "engine"),
+    (ROOT / "extension" / "background" / "dictionary.js", "engine"),
 ]
 
 # Nothing here is imported by the app; excluding them keeps the binary smaller
@@ -122,9 +135,19 @@ def build() -> int:
         "--onefile",       # one file the user can move anywhere
         "--windowed",      # tray app: no console window, ever
         "--name", "RewriteBuddy",
-        # The tray image, and the ONLY data file. No .env, no config, no key.
+        # The tray image. No .env, no config, no key -- see --check.
         "--add-data", f"{ROOT / 'extension' / 'icons' / 'icon128.png'};icons",
     ]
+    # dukpy ships JavaScript of its own next to its compiled half, and a
+    # --hidden-import does not bring data files with it. Without this the exe
+    # starts, the tray works, and the first check fails with a missing
+    # process_runtime.js -- which --doctor reports, and this line prevents.
+    cmd += ["--collect-data", "dukpy"]
+    for source, folder in ENGINE_FILES:
+        if not source.is_file():
+            print(f"  ! missing engine file {source}; live underlining will be off")
+            continue
+        cmd += ["--add-data", f"{source};{folder}"]
     if icon:
         cmd += ["--icon", str(icon)]
     for name in HIDDEN_IMPORTS:
@@ -194,6 +217,15 @@ def verify() -> int:
         check("no .env bundled as a data file", not bundled, str(bundled))
         check("the tray icon IS bundled",
               any("icon128" in str(e) for e in entries), "tray icon missing")
+        # Without these the app starts, the tray works and live underlining
+        # silently never finds a mistake -- the worst kind of broken build.
+        for source, _ in ENGINE_FILES:
+            check(f"the checker's {source.name} IS bundled",
+                  any(source.name in str(e) for e in entries),
+                  f"{source.name} missing")
+        check("the JavaScript engine's own runtime IS bundled",
+              any("process_runtime" in str(e) for e in entries),
+              "dukpy's data files are missing; live underlining would fail")
     except Exception as exc:                        # noqa: BLE001
         print(f"  [--] could not read the archive ({exc!r}); skipping two checks")
 

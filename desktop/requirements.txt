@@ -1,3 +1,9 @@
 # Only the tray icon needs third-party code; everything else is stdlib.
 pystray>=0.19.5
 Pillow>=10.0.0
+
+# Live underlining only. Runs extension/content/checker.js inside the desktop
+# app so both halves of the product check text with the same engine and the
+# same 275k-word list. Without it the app runs exactly as before and live
+# underlining reports itself as unavailable.
+dukpy>=0.5.0
