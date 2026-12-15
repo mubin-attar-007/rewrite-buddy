@@ -8,6 +8,7 @@ wording without the other, this fails.
 import inspect
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -408,6 +409,9 @@ try:
     # No network, and no .env anywhere above the working directory.
     rb.providers.get_provider("gemini")["stream"] = (
         lambda cfg, system, user, cancelled: iter(["the quick brown fox jumped over the lazy dog"]))
+    # Removed in the finally below. A test that leaves a directory behind
+    # every time it runs is a test that fills someone's %TEMP% with hundreds
+    # of them, which is how this was noticed.
     empty = _tf.mkdtemp(prefix="rb-nodotenv-")
     os.chdir(empty)
     real_app_dir = envfile.app_dir
@@ -445,6 +449,7 @@ try:
 finally:
     envfile.app_dir = real_app_dir
     os.chdir(_real_cwd)
+    shutil.rmtree(empty, ignore_errors=True)
     rb.providers.get_provider("gemini")["stream"] = _real_stream
     for n, v in _saved.items():
         if v is None:
@@ -493,6 +498,7 @@ try:
     locked.chmod(stat.S_IWRITE | stat.S_IREAD)
 finally:
     build_exe.EXE = _real_exe
+    shutil.rmtree(sandbox, ignore_errors=True)
 
 print("\n11. the live-underlining settings survive a hand-edited config")
 live_defaults = {k: v for k, v in core.DEFAULTS.items() if k.startswith("live")}
