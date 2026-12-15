@@ -25,6 +25,8 @@ from tkinter import messagebox
 
 import core
 import envfile
+import badge as badgewin
+import card as cardwin
 import jsengine
 import live as livecheck
 import overlay as overlaywin
@@ -125,6 +127,9 @@ class App:
         # so an app that never uses it never pays for the word list.
         self.engine = None
         self.overlay = None
+        self.card = None
+        self.badge = None
+        self.panel = None
         self.live = None
         self.live_problem = ""
         self.live_loading = False
@@ -684,18 +689,53 @@ class App:
     def _live_go(self, announce: bool = False) -> bool:
         if self.overlay is None:
             self.overlay = overlaywin.Overlay(self.root)
+        if self.card is None:
+            self.card = cardwin.Card(self.root, self.theme)
+        if self.badge is None:
+            self.badge = badgewin.Badge(self.root, self.theme)
+        if self.panel is None:
+            self.panel = badgewin.Panel(self.root, self.theme)
         if self.live is None:
             self.live = livecheck.LiveChecker(
-                self.root, self.engine, self.overlay,
+                self.root, self.engine, self.overlay, card=self.card,
+                badge=self.badge, panel=self.panel,
                 winapi_module=winapi, our_pids=(os.getpid(),),
                 options=self.live_options(),
-                on_problem=self._live_failed)
+                ignored=self.cfg.get("liveIgnored") or [],
+                on_problem=self._live_failed,
+                on_ignore=self._live_ignore,
+                on_learn=self._live_learn)
         else:
             self.live.set_options(self.live_options())
         started = self.live.start()
         if started and announce:
             self._notify("Live underlining is on.")
         return started
+
+    def _live_ignore(self, issue) -> None:
+        """Remember a dismissal, so it survives a restart.
+
+        Capped at the same 500 the extension keeps: this is a convenience,
+        not a record, and an unbounded list in a config file is a slow leak.
+        """
+        key = livecheck.key_of(issue)
+        kept = [k for k in (self.cfg.get("liveIgnored") or []) if k != key]
+        kept.append(key)
+        self.cfg["liveIgnored"] = kept[-500:]
+        core.save_config(self.cfg)
+
+    def _live_learn(self, word: str) -> None:
+        """Add a word to the personal dictionary and use it immediately."""
+        word = (word or "").strip()
+        if not word:
+            return
+        words = list(self.cfg.get("liveDictionary") or [])
+        if not any(w.lower() == word.lower() for w in words):
+            words.append(word)
+            self.cfg["liveDictionary"] = words
+            core.save_config(self.cfg)
+        if self.live is not None:
+            self.live.set_options(self.live_options())
 
     def _live_failed(self, message: str) -> None:
         self.live_problem = message
@@ -705,8 +745,9 @@ class App:
     def stop_live(self) -> None:
         if self.live is not None:
             self.live.stop()
-        if self.overlay is not None:
-            self.overlay.hide()
+        for window in (self.overlay, self.card, self.panel, self.badge):
+            if window is not None:
+                window.hide()
 
     def _refresh_tray(self) -> None:
         try:

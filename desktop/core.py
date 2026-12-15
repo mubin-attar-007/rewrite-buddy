@@ -52,6 +52,7 @@ DEFAULTS = {
     "liveStyleSuggestions": True,
     "liveDialect": "us",
     "liveDictionary": [],
+    "liveIgnored": [],
 }
 
 

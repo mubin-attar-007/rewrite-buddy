@@ -389,6 +389,9 @@ jsengine.py ──── runs extension/content/checker.js over it, in this proc
 uia.py ───────── turns each issue's character offsets into screen rectangles
         ↓
 overlay.py ───── draws squiggles on a click-through window above everything
+        ↓
+badge.py ─────── puts a counter in the corner of the box, and the card
+card.py           under the word you point at — either one fixes it in place
 ```
 
 **It is the same checker.** `jsengine.py` embeds a small JavaScript engine and loads
@@ -398,6 +401,22 @@ repository, so the desktop app cannot drift away from the browser one, and the
 extension's own tests cover both halves. Duktape and Node were measured against each
 other on 600 real texts — accented, Cyrillic, Chinese and emoji included — and agreed
 on every issue, every offset and every suggestion.
+
+**You can fix it without touching the keyboard.** Point at an underlined word and a
+card appears under it with up to three corrections, **Ignore**, and **Add to
+dictionary**. A circle sits in the bottom-right corner of whatever box you are typing
+in — green when there is nothing to fix, otherwise the number of suggestions, coloured
+by the most serious of them — and clicking it lists them all, each one a click away
+from being applied. Both are the same windows Grammarly draws, and they behave the way
+the extension's own card and badge do, because they are built from the same rules.
+
+Neither of them ever takes the foreground. They are mapped once by Windows with
+`SW_SHOWNOACTIVATE` and carry `WS_EX_NOACTIVATE`, so the caret stays exactly where it
+was and the correction is typed into the right place. Before a single keystroke is
+sent, four things are checked: that the suggestion is still one the checker is offering,
+that the caret is still in the same document, that the document's window is still in
+front, and that the characters about to be replaced read back as the ones that were
+checked. If any of them has changed, nothing is typed.
 
 **Nothing leaves the machine.** The text of whatever you are typing in is read, checked
 in this process and forgotten. Password boxes are never read at all. The only thing that
@@ -472,7 +491,9 @@ desktop/              the Windows app; build_exe.py packages it into one .exe
   uia.py              reads other applications' text through UI Automation
   jsengine.py         runs extension/content/checker.js inside this process
   overlay.py          the click-through window the squiggles are drawn on
-  live.py             the loop that joins those three together
+  card.py             the fix-it card, and the window plumbing it shares
+  badge.py            the circle in the corner of the box, and its list
+  live.py             the loop that joins those five together
 brand/                source artwork, and make_icons.py which cuts the shipping sizes
 test/                 all of the above against jsdom, plus a real-Chrome geometry pass
 tools/                build_dictionary.py, which regenerates the word list
@@ -552,8 +573,8 @@ npm test          # unit tests, then the real-browser pass
 npm run test:unit # jsdom only
 ```
 
-**2,110 checks in total** — 1,448 for the extension in jsdom, 140 in real headless Chrome,
-479 for the desktop app, 43 for the share-safety scanner. None need a network or an
+**2,257 checks in total** — 1,448 for the extension in jsdom, 140 in real headless Chrome,
+626 for the desktop app, 43 for the share-safety scanner. None need a network or an
 API key, and none talk to a model. One further suite is manual and does need a key:
 [the shipped exe through the real hotkey](#the-one-test-that-is-not-automatic).
 
@@ -625,23 +646,26 @@ jsdom also has no `document.execCommand`, so the suite exercises the **manual** 
 fallbacks. Chrome takes the `execCommand` path first because it preserves the native undo
 stack. Both matter; only the fallback is covered automatically.
 
-Desktop app (`cd desktop && python run_tests.py`, 479 checks across ten suites; 19 of
-them need the test window to take focus, which Windows refuses to a background process,
-so a run started from another window reports 460 passed and 3 skips): prompt parity with
+Desktop app (`cd desktop && python run_tests.py`, 626 checks across twelve suites; a
+handful need the test window to take focus, which Windows refuses to a background
+process, so a run started from another window reports those as skipped rather than
+failed): prompt parity with
 the extension proved byte-for-byte against `extension/background/prompts.js`, all three
 providers against stubbed HTTP, the real tkinter panel driven end to end, a genuine
 synthetic `Ctrl+C`/`Ctrl+V` round trip against a live window, and a real Windows hotkey
 registration proved by a second listener being refused.
 
-The four suites behind live underlining are worth naming separately, because three of
+The six suites behind live underlining are worth naming separately, because four of
 them talk to Windows rather than to a stub:
 
 | Suite | Checks | What it covers |
 |---|---|---|
 | [desktop/test_jsengine.py](desktop/test_jsengine.py) | 45 | That the desktop app really runs the extension's checker: the whole 275,114-word list, the same suggestions, offsets that survive an emoji, 2,730 characters checked in about 100ms against a 550ms budget, and eight threads getting the same answer. |
 | [desktop/test_uia.py](desktop/test_uia.py) | 30 | A real Win32 edit control, created by the test, read through UI Automation. The off-by-one that started this: a provider that returns `\r\n` but counts it as one character. A word at the start of a line must start at the left margin. |
-| [desktop/test_overlay.py](desktop/test_overlay.py) | 38 | The window styles Windows actually reports: click-through, never activated, not in Alt-Tab. That creating and drawing on it does not move the foreground away from a real window placed in front of it. That its colours still match `extension/content/underline.js`. |
-| [desktop/test_live.py](desktop/test_live.py) | 37 | The loop, one tick at a time against fakes. Mostly the refusals: not when the window is behind, not over our own windows, not before the checker has loaded, and not when the text read back is not the text that was checked. |
+| [desktop/test_overlay.py](desktop/test_overlay.py) | 42 | The window styles Windows actually reports: click-through, never activated, not in Alt-Tab. That creating and drawing on it does not move the foreground away from a real window placed in front of it. That its colours still match `extension/content/underline.js`. That after being hidden and drawn again the window Windows reports is where the marks are — it once sat at -32000,-32000 reporting itself drawn, at the right size, with the right marks on it. |
+| [desktop/test_card.py](desktop/test_card.py) | 26 | The card against Windows: that the pointer really lands on it, that it never takes the foreground, and that the window is where it says it is. |
+| [desktop/test_badge.py](desktop/test_badge.py) | 58 | The circle and its list: where the dot goes for a field half off the screen, what colour it takes from a mixture of issues, that the pointer hits the round part, and that clicking a row in the list runs that row's fix. |
+| [desktop/test_live.py](desktop/test_live.py) | 88 | The loop, one tick at a time against fakes. Mostly the refusals: not when the window is behind, not over our own windows, not before the checker has loaded, and not when the text read back is not the text that was checked. Also that every drawing order reaches the window it is addressed to, after one quietly did not. |
 
 ## Sharing this with someone else
 
@@ -705,10 +729,12 @@ If a key has ever left your machine, treat it as burned and
   signatures before giving up.
 - **The desktop app is Windows-only.** It uses `RegisterHotKey`, `SendInput` and the
   Win32 clipboard directly. macOS and Linux would each need their own implementation.
-- **Live underlining on Windows only underlines; it does not offer the fix in place.**
-  The underline tells you where the mistake is; `Ctrl+Alt+K` over the selection is
-  still how you change it. A click-to-fix card has to take the foreground away from
-  the application you are typing in, and that is a separate piece of work.
+- **The card and the badge are pointer-driven.** Pointing at a word opens the card and
+  clicking the circle opens the list, but there is no keyboard route to either; the
+  keyboard route to a rewrite is still `Ctrl+Alt+K` over a selection.
+- **A correction is typed, not pasted.** It goes in as synthetic keystrokes, which an
+  application that filters input can refuse. The checks before it is sent mean a refusal
+  shows up as nothing happening rather than as text in the wrong place.
 - **It can only read applications that expose their text.** Most do — anything built
   on a standard Windows edit control, Word, Chrome, Electron apps. A few draw their own
   text and tell Windows nothing about it; those stay unmarked rather than wrongly

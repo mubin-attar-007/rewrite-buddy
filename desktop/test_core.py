@@ -503,7 +503,8 @@ finally:
 print("\n11. the live-underlining settings survive a hand-edited config")
 live_defaults = {k: v for k, v in core.DEFAULTS.items() if k.startswith("live")}
 check("there are settings for it", set(live_defaults) == {
-          "liveUnderline", "liveStyleSuggestions", "liveDialect", "liveDictionary"},
+          "liveUnderline", "liveStyleSuggestions", "liveDialect",
+          "liveDictionary", "liveIgnored"},
       str(sorted(live_defaults)))
 check("it is off by default", core.DEFAULTS["liveUnderline"] is False)
 
@@ -518,17 +519,21 @@ for broken, key, want in [
     ({"liveDictionary": [1, 2]}, "liveDictionary", []),
     ({"liveDictionary": {"a": 1}}, "liveDictionary", []),
     ({"liveStyleSuggestions": "off"}, "liveStyleSuggestions", True),
+    ({"liveIgnored": "spelling:teh"}, "liveIgnored", []),
+    ({"liveIgnored": [None]}, "liveIgnored", []),
 ]:
     got = core._coerced(core._merge(core.DEFAULTS, broken))[key]
     check(f"{broken} -> {key}={want!r}", got == want, repr(got))
 
 good = core._coerced(core._merge(core.DEFAULTS, {
     "liveUnderline": True, "liveDialect": "gb",
-    "liveDictionary": ["Sevina", "Mubin"], "liveStyleSuggestions": False}))
+    "liveDictionary": ["Sevina", "Mubin"], "liveStyleSuggestions": False,
+    "liveIgnored": ["spelling:teh"]}))
 check("a sensible config is left alone",
       good["liveUnderline"] is True and good["liveDialect"] == "gb"
       and good["liveDictionary"] == ["Sevina", "Mubin"]
-      and good["liveStyleSuggestions"] is False, str(good))
+      and good["liveStyleSuggestions"] is False
+      and good["liveIgnored"] == ["spelling:teh"], str(good))
 
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

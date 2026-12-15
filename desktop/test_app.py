@@ -75,6 +75,8 @@ check("the guard defaults to the name the app actually ships with",
 
 
 print("\n3. app wiring")
+import pathlib
+
 import core
 import providers
 
@@ -400,6 +402,49 @@ for key in ("dialect", "dictionary", "style"):
     check(f"the checker is told about {key}", f'"{key}"' in options_body)
 check("the app never underlines its own windows",
       "our_pids=(os.getpid(),)" in src)
+
+
+print("\n6. the suggestion card is wired to the settings it changes")
+check("the card is handed to the watcher", "card=self.card" in src)
+check("dismissals are loaded at start",
+      'ignored=self.cfg.get("liveIgnored")' in src)
+ignore_body = src.split("    def _live_ignore(self")[1].split("\n    def ")[0]
+check("a dismissal is saved", "core.save_config(self.cfg)" in ignore_body)
+check("and the list is capped, not grown for ever",
+      "[-500:]" in ignore_body)
+check("the same key is not stored twice",
+      "if k != key" in ignore_body)
+learn_body = src.split("    def _live_learn(self")[1].split("\n    def ")[0]
+check("a learned word is saved", "core.save_config(self.cfg)" in learn_body)
+check("and used straight away, without a restart",
+      "self.live.set_options" in learn_body)
+check("the same word is not added twice",
+      "w.lower() == word.lower()" in learn_body)
+check("an empty word is refused", "if not word:" in learn_body)
+check("every window is hidden when it stops",
+      "for window in (self.overlay, self.card, self.panel, self.badge)" in src)
+check("there is a setting to keep dismissals in",
+      core.DEFAULTS["liveIgnored"] == [])
+
+
+print("\n7. the badge in the corner of the box is wired up")
+check("the app builds one", "badgewin.Badge(self.root, self.theme)" in src)
+check("and the list it opens", "badgewin.Panel(self.root, self.theme)" in src)
+check("both are handed to the watcher",
+      "badge=self.badge, panel=self.panel" in src)
+live_src = (pathlib.Path(__file__).parent / "live.py").read_text(encoding="utf-8")
+check("the watcher is told where the field is",
+      "self._badge(list(self.issues), box)" in live_src)
+check("losing the field takes the dot away too",
+      "self._badge([], None)" in live_src)
+check("and closes the list with it", "self._close_panel()" in live_src)
+check("the click handler is attached once the loop exists",
+      "self._badge.when_clicked(self._toggle_panel)" in live_src)
+check("drawing it goes through its own slot, not the overlay's",
+      'self._post("badge", self._show_badge' in live_src)
+check("applying a fix closes the list",
+      live_src.split("    def _ask(self")[1].split("\n    def ")[0]
+      .count("self._close_panel()") == 1)
 
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

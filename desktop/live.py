@@ -23,6 +23,7 @@ wrapper that runs it on a thread and hands drawing back to Tk.
 from __future__ import annotations
 
 import queue
+import re
 import threading
 import time
 
@@ -31,6 +32,10 @@ from jsengine import common_prefix16, len16, slice16
 # How often the foreground is looked at. Four times a second is fast enough
 # that underlines feel attached to the text, and slow enough to be invisible
 # in Task Manager.
+# Every window the watcher can order redrawn. _drain walks this, so a window
+# missing from it would have its orders thrown away without a word.
+SLOTS = ("overlay", "badge", "card")
+
 POLL_SECONDS = 0.25
 # How long typing has to stop before checking. The same number the extension
 # uses, so the two halves feel identical.
@@ -41,6 +46,30 @@ MAX_ISSUES = 60
 # How often Tk looks for a drawing order. Faster than the eye, slower than
 # anything that would show up as work being done.
 DRAW_EVERY_MS = 40
+# How long the pointer may be off both the word and the card before the card
+# closes. Long enough to cross the gap between them without it vanishing.
+CARD_GRACE = 0.6
+# The word's rectangle, grown slightly, is the thing you hover over. A few
+# pixels of slack is the difference between "hover a word" and "hit a line
+# two pixels tall".
+HOVER_SLACK = 2
+
+
+def key_of(issue: dict) -> str:
+    """The identity the extension gives an issue, so that "ignore" means the
+    same thing in both halves of the product."""
+    return (f"{issue.get('rule') or issue.get('type')}:"
+            f"{(issue.get('text') or '').strip().lower()}")
+
+
+def inside(point, rect, slack: int = 0) -> bool:
+    """Is the pointer on this rectangle?"""
+    if rect is None:
+        return False
+    x, y = point
+    left, top, width, height = rect
+    return (left - slack <= x <= left + width + slack
+            and top - slack <= y <= top + height + slack)
 
 
 class Watcher:
@@ -48,7 +77,9 @@ class Watcher:
 
     def __init__(self, reader, engine, show, hide, *, foreground=None,
                  root_of=None, pid_of=None, our_pids=(), options=None,
-                 skip_windows=()):
+                 skip_windows=(), cursor=None, open_card=None,
+                 close_card=None, card_bounds=None, typist=None,
+                 badge=None, close_panel=None):
         self._reader = reader
         self._engine = engine
         self._show = show
@@ -58,6 +89,13 @@ class Watcher:
         self._pid_of = pid_of or (lambda h: 0)
         self._our_pids = set(our_pids)
         self._skip = tuple(s.lower() for s in skip_windows)
+        self._cursor = cursor or (lambda: (-1, -1))
+        self._open_card = open_card or (lambda issue, rect: None)
+        self._close_card = close_card or (lambda: None)
+        self._card_bounds = card_bounds or (lambda: None)
+        self._type = typist or (lambda text: False)
+        self._badge = badge or (lambda issues, rect: None)
+        self._close_panel = close_panel or (lambda: None)
         self.options = dict(options or {})
 
         self.text = ""           # what the control held at the last tick
@@ -68,6 +106,12 @@ class Watcher:
         self.changed_at = 0.0
         self.drawn = False
         self.last_reason = ""
+        self.placed = []         # (rect, issue) for everything on screen
+        self.hovered = None      # the issue the card is open for
+        self.left_at = 0.0       # when the pointer last left card and word
+        self.ignored = set()     # key_of(...) the user has dismissed
+        self.applied = 0         # corrections actually typed, for tests
+        self.badge_at = None     # the field the badge was last put on
 
     # -- the step ----------------------------------------------------------
 
@@ -76,6 +120,7 @@ class Watcher:
         now = time.monotonic() if now is None else now
         try:
             self.last_reason = self._tick(now)
+            self._hover(now)
         except Exception as exc:                    # noqa: BLE001
             # The other application can disappear mid-call. That is not an
             # error worth stopping for; it is Tuesday.
@@ -114,7 +159,10 @@ class Watcher:
                 return "typing"
 
         if self.checked != text and now - self.changed_at >= IDLE_SECONDS:
-            self.issues = self._engine.check(text, self.options)[:MAX_ISSUES]
+            found = self._engine.check(text, self.options)
+            if self.ignored:
+                found = [i for i in found if key_of(i) not in self.ignored]
+            self.issues = found[:MAX_ISSUES]
             self.checked = text
             return self._draw(doc)
 
@@ -127,19 +175,35 @@ class Watcher:
 
     def _draw(self, doc) -> str:
         marks = []
+        placed = []
         for issue in self.issues:
             start, end = issue["start"], issue["end"]
             if end > len16(self.text):
                 continue
             for rect in doc.rects(start, end, slice16(self.text, start, end)):
                 marks.append((*rect, issue.get("type", "grammar")))
+                # Kept beside its rectangle, so a pointer landing on the
+                # underline can be turned back into the issue it belongs to.
+                placed.append((rect, issue))
         self.marks = marks
+        self.placed = placed
+        # The dot goes on the field itself, not on a word, so it appears even
+        # when nothing is wrong -- a green tick is the answer to "did it look
+        # at this box?", and the only way to tell a clean document from a
+        # checker that has quietly stopped.
+        box = doc.bounds()
+        self.badge_at = box
+        self._badge(list(self.issues), box)
+        if self.hovered is not None and not any(i is self.hovered
+                                                for _, i in placed):
+            # The card is open on something this check no longer finds.
+            self._drop_card()
         if not marks:
             self._hide()
             self.drawn = False
             self.anchor = None
             return "nothing-to-draw"
-        self._show(marks, doc.bounds())
+        self._show(marks, box)
         self.drawn = True
         self.anchor = self._probe(doc)
         return "drawn"
@@ -161,6 +225,118 @@ class Watcher:
             return False
         now_rects = tuple(doc.rects(start, end, slice16(self.text, start, end)))
         return now_rects != before
+
+    # -- the card ----------------------------------------------------------
+
+    def _hover(self, now: float) -> None:
+        """Open, keep or close the suggestion card.
+
+        The card stays while the pointer is on the word OR on the card, and
+        for a moment afterwards, because getting from one to the other means
+        crossing a gap where it is on neither.
+        """
+        if not self.drawn or not self.placed:
+            self._drop_card()
+            return
+        point = self._cursor()
+        if point[0] < 0:
+            return
+
+        under = None
+        for rect, issue in self.placed:
+            if inside(point, rect, HOVER_SLACK):
+                under = (rect, issue)
+                break
+
+        if under is None and self.hovered is not None:
+            if inside(point, self._card_bounds(), HOVER_SLACK):
+                self.left_at = 0.0
+                return
+            if not self.left_at:
+                self.left_at = now
+            elif now - self.left_at >= CARD_GRACE:
+                self._drop_card()
+            return
+
+        if under is None:
+            return
+
+        self.left_at = 0.0
+        rect, issue = under
+        if issue is self.hovered:
+            return
+        self.hovered = issue
+        self._open_card(issue, rect)
+
+    def _drop_card(self) -> None:
+        if self.hovered is not None:
+            self.hovered = None
+            self.left_at = 0.0
+            self._close_card()
+
+    # -- changing the document ----------------------------------------------
+
+    def apply(self, issue: dict, replacement: str) -> bool:
+        """Put `replacement` where `issue` is. Runs on the watcher's thread.
+
+        Four things are checked before a single keystroke is sent, because
+        synthetic typing goes wherever Windows decides focus is, and a
+        correction typed into the wrong window is the worst thing this
+        program could do:
+
+          1. the issue is one we actually have on screen;
+          2. the control that has focus is still the one we checked;
+          3. that window is still the foreground window;
+          4. the characters about to be replaced still read back as the ones
+             that were checked -- that is `select()`'s own guarantee.
+        """
+        start, end = issue.get("start"), issue.get("end")
+        if not isinstance(start, int) or not isinstance(end, int) or end <= start:
+            return False
+        # Identity, not equality: two issues with the same words at the same
+        # offsets are equal dicts, and accepting one of those would mean
+        # accepting a correction from a card that belongs to an older check.
+        if not any(i is issue for i in self.issues):
+            return False
+        expect = slice16(self.text, start, end)
+        if not expect:
+            return False
+
+        doc = self._reader.focused()
+        if doc is None:
+            return False
+        window = self._root_of(doc.hwnd) if doc.hwnd else 0
+        if window and self._foreground() not in (0, window):
+            return False
+        if doc.text() != self.text:
+            return False
+        if not doc.selectable():
+            return False
+        if not doc.select(start, end, expect):
+            return False
+        if not self._type(replacement):
+            return False
+
+        self.applied += 1
+        self._drop_card()
+        # The document just changed under us. Forget what was drawn rather
+        # than leave underlines sitting at offsets that have moved.
+        self.checked = None
+        self.text = ""
+        self.marks = []
+        self.placed = []
+        self.issues = [i for i in self.issues if i is not issue]
+        self._hide()
+        self.drawn = False
+        self.anchor = None
+        return True
+
+    def ignore(self, issue: dict) -> None:
+        """Stop showing this issue, here and everywhere, until it is cleared."""
+        self.ignored.add(key_of(issue))
+        self.issues = [i for i in self.issues if key_of(i) not in self.ignored]
+        self._drop_card()
+        self.checked = None
 
     # -- keeping what is still true ----------------------------------------
 
@@ -196,7 +372,13 @@ class Watcher:
         self.checked = None
         self.issues = []
         self.marks = []
+        self.placed = []
         self.anchor = None
+        self._drop_card()
+        if self.badge_at is not None:
+            self.badge_at = None
+            self._badge([], None)
+            self._close_panel()
 
 
 class LiveChecker:
@@ -204,7 +386,9 @@ class LiveChecker:
 
     def __init__(self, root, engine, overlay, *, reader_factory=None,
                  winapi_module=None, our_pids=(), options=None,
-                 poll=POLL_SECONDS, on_problem=None):
+                 poll=POLL_SECONDS, on_problem=None, card=None,
+                 on_ignore=None, on_learn=None, ignored=(), badge=None,
+                 panel=None):
         self._root = root
         self._engine = engine
         self._overlay = overlay
@@ -214,6 +398,16 @@ class LiveChecker:
         self._options = dict(options or {})
         self._poll = poll
         self._on_problem = on_problem or (lambda msg: None)
+        self._card = card
+        self._badge = badge
+        self._panel = panel
+        self._on_ignore = on_ignore or (lambda issue: None)
+        self._on_learn = on_learn or (lambda word: None)
+        self._ignored = set(ignored or ())
+        # What the dot is currently counting, for the panel to list. Written
+        # on Tk's thread by _show_badge and read there by _toggle_panel, so
+        # it needs no lock.
+        self._issues = []
         self._thread = None
         self._stop = threading.Event()
         self._watcher = None
@@ -225,10 +419,19 @@ class LiveChecker:
         # a checker that finds nothing.
         self._orders = queue.SimpleQueue()
         self._drain_id = None
+        # Work for the watcher's thread, put there by a click on the card.
+        self._jobs = queue.SimpleQueue()
 
     @property
     def running(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
+
+    def forget_ignored(self) -> None:
+        """Show everything again -- the user cleared their dismissals."""
+        self._ignored = set()
+        if self._watcher is not None:
+            self._watcher.ignored = set()
+            self._watcher.checked = None
 
     def set_options(self, options: dict) -> None:
         self._options = dict(options or {})
@@ -244,6 +447,19 @@ class LiveChecker:
         if not self._overlay.start():
             self._on_problem("the overlay window could not be created")
             return False
+        if self._card is not None and not self._card.start():
+            # Underlining without a card is still worth having, so this is a
+            # degraded start rather than a refusal.
+            self._on_problem("the suggestion card could not be created")
+            self._card = None
+        if self._badge is not None and not self._badge.start():
+            self._on_problem("the status badge could not be created")
+            self._badge = None
+        if self._badge is not None:
+            self._badge.when_clicked(self._toggle_panel)
+        if self._panel is not None and not self._panel.start():
+            self._on_problem("the suggestion list could not be created")
+            self._panel = None
         self._stop.clear()
         self._thread = threading.Thread(target=self._run, name="live", daemon=True)
         self._thread.start()
@@ -261,36 +477,47 @@ class LiveChecker:
             except Exception:                       # noqa: BLE001
                 pass
             self._drain_id = None
-        try:
-            self._overlay.hide()
-        except Exception as exc:                    # noqa: BLE001
-            self._on_problem(f"the overlay would not hide ({exc})")
+        for window in (self._overlay, self._card, self._panel, self._badge):
+            if window is None:
+                continue
+            try:
+                window.hide()
+            except Exception as exc:                # noqa: BLE001
+                self._on_problem(f"a window would not hide ({exc})")
 
-    def _post(self, fn, *args) -> None:
-        """Queue a drawing order. Safe from any thread."""
-        self._orders.put((fn, args))
+    def _post(self, slot: str, fn, *args) -> None:
+        """Queue a drawing order. Safe from any thread.
+
+        `slot` names one of the windows in SLOTS: each order is the whole
+        state of that window, so only the newest of each needs carrying out,
+        but one must never cancel the other. An unknown slot is a programming
+        mistake and says so here, because the alternative is an order that is
+        queued, dequeued and quietly dropped -- which is indistinguishable
+        from a feature that does not work.
+        """
+        if slot not in SLOTS:
+            raise ValueError(f"unknown drawing slot {slot!r}")
+        self._orders.put((slot, fn, args))
 
     def _drain(self) -> None:
-        """Carry out the latest drawing order. Runs on Tk's thread only.
-
-        Only the last one matters -- each is the whole state of the overlay,
-        not a change to it -- so a backlog built up while Tk was busy is
-        collapsed rather than replayed.
-        """
-        latest = None
+        """Carry out the latest order for each window. Tk's thread only."""
+        latest: dict[str, tuple] = {}
         try:
             while True:
-                latest = self._orders.get_nowait()
+                slot, fn, args = self._orders.get_nowait()
+                latest[slot] = (fn, args)
         except queue.Empty:
             pass
-        if latest is not None:
-            fn, args = latest
+        for slot in SLOTS:
+            if slot not in latest:
+                continue
+            fn, args = latest[slot]
             try:
                 fn(*args)
             except Exception as exc:                # noqa: BLE001
                 self.post_failures += 1
                 if self.post_failures == 1:
-                    self._on_problem(f"the overlay could not be drawn ({exc})")
+                    self._on_problem(f"the {slot} could not be drawn ({exc})")
         if self.running:
             self._schedule()
 
@@ -314,19 +541,147 @@ class LiveChecker:
         w = self._winapi
         self._watcher = Watcher(
             reader, self._engine,
-            show=lambda marks, box: self._post(self._overlay.show, marks, box),
-            hide=lambda: self._post(self._overlay.hide),
+            show=lambda marks, box: self._post("overlay", self._overlay.show,
+                                               marks, box),
+            hide=lambda: self._post("overlay", self._overlay.hide),
             foreground=(w.get_foreground_window if w else None),
             root_of=(w.root_window if w else None),
             pid_of=(w.window_pid if w else None),
+            cursor=(w.cursor_position if w else None),
+            typist=(w.type_text if w else None),
+            open_card=self._open_card,
+            close_card=lambda: self._post("card", self._hide_card),
+            card_bounds=(lambda: self._card.bounds) if self._card else None,
+            badge=self._on_badge,
+            close_panel=lambda: self._post("badge", self._close_panel),
             our_pids=self._our_pids,
             options=self._options)
+        self._watcher.ignored = set(self._ignored)
         try:
             while not self._stop.is_set():
+                self._work(self._poll)
                 self._watcher.tick()
-                self._stop.wait(self._poll)
         finally:
             try:
                 reader.close()
             except Exception:                       # noqa: BLE001
                 pass
+
+    def _work(self, seconds: float) -> None:
+        """Wait out the poll interval, doing any clicked-on work at once.
+
+        Waiting on the job queue rather than on a timer is what makes a click
+        feel immediate: a correction is applied the moment it is asked for,
+        not up to a quarter of a second later.
+        """
+        deadline = time.monotonic() + seconds
+        while not self._stop.is_set():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            try:
+                job = self._jobs.get(timeout=remaining)
+            except queue.Empty:
+                return
+            try:
+                self._do(job)
+            except Exception as exc:                # noqa: BLE001
+                self._on_problem(f"the correction could not be applied ({exc})")
+
+    def _do(self, job) -> None:
+        what, issue, extra = job
+        watcher = self._watcher
+        if watcher is None:
+            return
+        if what == "apply":
+            if not watcher.apply(issue, extra):
+                self._on_problem("that correction no longer fits the text")
+        elif what == "ignore":
+            watcher.ignore(issue)
+        elif what == "learn":
+            watcher.ignore(issue)
+
+    # -- the card ----------------------------------------------------------
+
+    def _open_card(self, issue, rect) -> None:
+        """Called on the watcher's thread; hands the drawing over to Tk."""
+        if self._card is None:
+            return
+        self._post("card", self._show_card, issue, rect)
+
+    def _show_card(self, issue, rect) -> None:
+        """Runs on Tk's thread. The callbacks below run there too, which is
+        why they only put work on the queue rather than touching Windows."""
+        if self._card is None:
+            return
+        actions = []
+        for replacement in (issue.get("replacements") or [])[:3]:
+            actions.append((replacement, True,
+                            lambda r=replacement: self._ask("apply", issue, r)))
+        actions.append(("Ignore", False, lambda: self._ignore(issue)))
+        if _is_word(issue.get("text")):
+            actions.append(("Add to dictionary", False, lambda: self._learn(issue)))
+        self._card.show(issue, rect, actions)
+
+    # -- the badge ----------------------------------------------------------
+
+    def _on_badge(self, issues, rect) -> None:
+        """Called on the watcher's thread; hands the drawing over to Tk."""
+        if self._badge is None:
+            return
+        self._post("badge", self._show_badge, issues, rect)
+
+    def _show_badge(self, issues, rect) -> None:
+        if self._badge is None:
+            return
+        self._issues = list(issues)
+        if not self._badge.show(issues, rect) and self._panel is not None:
+            # No dot means nothing to open the list with, so it must not be
+            # left hanging over the application on its own.
+            self._panel.hide()
+
+    def _toggle_panel(self) -> None:
+        """The dot was clicked. Runs on Tk's thread."""
+        if self._panel is None or self._badge is None:
+            return
+        if self._panel.open:
+            self._panel.hide()
+            return
+        issues = list(self._issues)
+        actions = [
+            (lambda i=issue, r=(issue.get("replacements") or [None])[0]:
+             self._ask("apply", i, r)) if (issue.get("replacements") or [])
+            else None
+            for issue in issues
+        ]
+        self._panel.show(issues, actions, self._badge.bounds)
+
+    def _close_panel(self) -> None:
+        if self._panel is not None:
+            self._panel.hide()
+
+    def _hide_card(self) -> None:
+        if self._card is not None:
+            self._card.hide()
+
+    def _ask(self, what, issue, extra=None) -> None:
+        self._hide_card()
+        self._close_panel()
+        self._jobs.put((what, issue, extra))
+
+    def _ignore(self, issue) -> None:
+        self._ask("ignore", issue)
+        self._on_ignore(issue)
+
+    def _learn(self, issue) -> None:
+        self._ask("learn", issue)
+        self._on_learn((issue.get("text") or "").strip())
+
+
+def _is_word(text) -> bool:
+    """Is this a whole word, so that "add to dictionary" means anything?
+
+    Mirrors the test the extension's card uses: a punctuation or
+    sentence-length suggestion is not something to learn.
+    """
+    return bool(re.fullmatch(r"[A-Za-z][A-Za-z'\u2019-]*", (text or "").strip()))
