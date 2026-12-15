@@ -15,6 +15,8 @@ Two pieces, sharing one set of prompts and one set of providers:
 | **Chrome extension** ([`extension/`](extension/)) | any web page | `Ctrl+Shift+K` |
 | **[Desktop app](desktop/)** (Windows) | every application — Word, Outlook, Slack, VS Code | `Ctrl+Alt+K` |
 
+Both halves underline mistakes as you type, and both use the same checker to do it.
+
 Use the extension in a browser and the desktop app everywhere else. The hotkeys differ
 on purpose: a global hotkey is swallowed system-wide, so sharing one would stop the
 extension's panel from ever opening.
@@ -26,9 +28,11 @@ extension's panel from ever opening.
 - The rule engine never touches the network. Nothing is uploaded until you press the hotkey.
 - No telemetry, ever.
 
-> **Live underlines are browser-only.** The desktop app is the hotkey rewriter; it does
-> not underline inside other Windows applications. Doing that needs per-application UI
-> Automation and is a much larger piece of work. See [Known limits](#known-limits).
+> **Live underlining in Windows is off until you switch it on**, from the tray icon:
+> *Underline mistakes as I type*. It reads the text of whatever you are typing in
+> through the Windows accessibility API, checks it in this process, and draws a
+> see-through overlay on top. Nothing is sent anywhere. See
+> [Live underlining on Windows](#live-underlining-on-windows).
 
 ## Install
 
@@ -370,6 +374,59 @@ The two projects do not overlap at the ends. Harper has no LLM half and does not
 this has no POS tagger and no DSL. If you want the best available underlines and nothing
 else, use Harper.
 
+## Live underlining on Windows
+
+Switch it on from the tray icon: **Underline mistakes as I type**. It is off until you
+do, and the setting is remembered.
+
+```
+every 250ms
+        ↓
+uia.py ───────── asks Windows which control has the caret, and reads its text
+        ↓        (UI Automation — the same API a screen reader uses)
+jsengine.py ──── runs extension/content/checker.js over it, in this process
+        ↓
+uia.py ───────── turns each issue's character offsets into screen rectangles
+        ↓
+overlay.py ───── draws squiggles on a click-through window above everything
+```
+
+**It is the same checker.** `jsengine.py` embeds a small JavaScript engine and loads
+`rules.js`, `phrases.js`, `checker.js` and the 275,000-word list straight out of
+`extension/`. There is one engine, one set of rules and one dictionary in this
+repository, so the desktop app cannot drift away from the browser one, and the
+extension's own tests cover both halves. Duktape and Node were measured against each
+other on 600 real texts — accented, Cyrillic, Chinese and emoji included — and agreed
+on every issue, every offset and every suggestion.
+
+**Nothing leaves the machine.** The text of whatever you are typing in is read, checked
+in this process and forgotten. Password boxes are never read at all. The only thing that
+ever goes to a model is the selection you press `Ctrl+Alt+K` on, exactly as before.
+
+Three things it refuses to do, because getting them wrong is worse than doing nothing:
+
+- **It will not underline a window that is not in front**, or one of its own.
+- **It will not draw a mark it cannot confirm.** Before placing an underline it reads
+  the characters back out of the application. If they are not the ones that were
+  checked — because you carried on typing, or because that application counts line
+  breaks differently from the way Windows usually does — it draws nothing.
+- **It will not take the foreground.** The overlay is mapped once, by Windows rather
+  than by Tk, with `SW_SHOWNOACTIVATE`, and clicks pass straight through it. Both are
+  asserted against the window styles Windows actually reports, in
+  [desktop/test_overlay.py](desktop/test_overlay.py).
+
+Offsets are counted in UTF-16 code units everywhere, because that is what JavaScript and
+Windows both count in. One emoji earlier in a document would otherwise shift every
+underline after it by one character.
+
+**What it costs.** Measured on the shipped exe with the feature on and a document in
+front of it: **0.5% of one core** and about **100 MB** of memory, most of it the word
+list. With the feature off, none of that is loaded at all — the engine, the word list
+and the overlay window are only created when you switch it on.
+
+Run `RewriteBuddy.exe --doctor` to see whether the engine, the word list and the
+accessibility layer are all working.
+
 ## How it works
 
 ```
@@ -410,6 +467,12 @@ extension/            <- the folder you load into Chrome
   welcome/            first-run page, driven by the real content modules
   icons/              generated from brand/icon.jpg — do not hand-edit
 desktop/              the Windows app; build_exe.py packages it into one .exe
+  rewrite_buddy.py    tray app, hotkey, clipboard dance, --doctor
+  winapi.py           raw ctypes: hotkeys, clipboard, synthetic keys, focus
+  uia.py              reads other applications' text through UI Automation
+  jsengine.py         runs extension/content/checker.js inside this process
+  overlay.py          the click-through window the squiggles are drawn on
+  live.py             the loop that joins those three together
 brand/                source artwork, and make_icons.py which cuts the shipping sizes
 test/                 all of the above against jsdom, plus a real-Chrome geometry pass
 tools/                build_dictionary.py, which regenerates the word list
@@ -489,8 +552,8 @@ npm test          # unit tests, then the real-browser pass
 npm run test:unit # jsdom only
 ```
 
-**1,934 checks in total** — 1,448 for the extension in jsdom, 140 in real headless Chrome,
-303 for the desktop app, 43 for the share-safety scanner. None need a network or an
+**2,105 checks in total** — 1,448 for the extension in jsdom, 140 in real headless Chrome,
+474 for the desktop app, 43 for the share-safety scanner. None need a network or an
 API key, and none talk to a model. One further suite is manual and does need a key:
 [the shipped exe through the real hotkey](#the-one-test-that-is-not-automatic).
 
@@ -562,13 +625,23 @@ jsdom also has no `document.execCommand`, so the suite exercises the **manual** 
 fallbacks. Chrome takes the `execCommand` path first because it preserves the native undo
 stack. Both matter; only the fallback is covered automatically.
 
-Desktop app (`cd desktop && python run_tests.py`, 303 checks across six suites; five of
+Desktop app (`cd desktop && python run_tests.py`, 474 checks across ten suites; 19 of
 them need the test window to take focus, which Windows refuses to a background process,
-so a run started from another window reports 298 passed and 2 skips): prompt parity with the extension
-proved byte-for-byte against `extension/background/prompts.js`, all three providers against
-stubbed HTTP, the real tkinter panel driven end to end, a genuine synthetic
-`Ctrl+C`/`Ctrl+V` round trip against a live window, and a real Windows hotkey
+so a run started from another window reports 455 passed and 3 skips): prompt parity with
+the extension proved byte-for-byte against `extension/background/prompts.js`, all three
+providers against stubbed HTTP, the real tkinter panel driven end to end, a genuine
+synthetic `Ctrl+C`/`Ctrl+V` round trip against a live window, and a real Windows hotkey
 registration proved by a second listener being refused.
+
+The four suites behind live underlining are worth naming separately, because three of
+them talk to Windows rather than to a stub:
+
+| Suite | Checks | What it covers |
+|---|---|---|
+| [desktop/test_jsengine.py](desktop/test_jsengine.py) | 45 | That the desktop app really runs the extension's checker: the whole 275,114-word list, the same suggestions, offsets that survive an emoji, 2,730 characters checked in about 100ms against a 550ms budget, and eight threads getting the same answer. |
+| [desktop/test_uia.py](desktop/test_uia.py) | 30 | A real Win32 edit control, created by the test, read through UI Automation. The off-by-one that started this: a provider that returns `\r\n` but counts it as one character. A word at the start of a line must start at the left margin. |
+| [desktop/test_overlay.py](desktop/test_overlay.py) | 38 | The window styles Windows actually reports: click-through, never activated, not in Alt-Tab. That creating and drawing on it does not move the foreground away from a real window placed in front of it. That its colours still match `extension/content/underline.js`. |
+| [desktop/test_live.py](desktop/test_live.py) | 37 | The loop, one tick at a time against fakes. Mostly the refusals: not when the window is behind, not over our own windows, not before the checker has loaded, and not when the text read back is not the text that was checked. |
 
 ## Sharing this with someone else
 
@@ -632,9 +705,17 @@ If a key has ever left your machine, treat it as burned and
   signatures before giving up.
 - **The desktop app is Windows-only.** It uses `RegisterHotKey`, `SendInput` and the
   Win32 clipboard directly. macOS and Linux would each need their own implementation.
-- **Live underlines are browser-only.** The desktop app does not underline inside other
-  Windows applications. That needs per-application UI Automation, a different and much
-  larger problem than reading a DOM.
+- **Live underlining on Windows only underlines; it does not offer the fix in place.**
+  The underline tells you where the mistake is; `Ctrl+Alt+K` over the selection is
+  still how you change it. A click-to-fix card has to take the foreground away from
+  the application you are typing in, and that is a separate piece of work.
+- **It can only read applications that expose their text.** Most do — anything built
+  on a standard Windows edit control, Word, Chrome, Electron apps. A few draw their own
+  text and tell Windows nothing about it; those stay unmarked rather than wrongly
+  marked. Password boxes are skipped deliberately.
+- **Live underlining needs `dukpy`**, the one dependency beyond the tray icon. Without
+  it the app runs exactly as before and `--doctor` says live underlining is
+  unavailable, with the reason.
 - **The word list has no morphology engine.** It is 275,000 whole words, generated from
   SCOWL, not a stem list plus affix rules the way Hunspell works. A word it has never
   seen is a word it stays quiet about: it misses errors rather than inventing them, and

@@ -344,6 +344,9 @@ class SettingsWindow:
             "default_action": tk.StringVar(value=cfg["defaultAction"]),
             "auto_replace": tk.BooleanVar(value=bool(cfg["autoReplace"])),
             "restore_clipboard": tk.BooleanVar(value=bool(cfg["restoreClipboard"])),
+            "live_underline": tk.BooleanVar(value=bool(cfg.get("liveUnderline"))),
+            "live_style": tk.BooleanVar(
+                value=cfg.get("liveStyleSuggestions") is not False),
         }
 
         # provider radio row
@@ -411,6 +414,8 @@ class SettingsWindow:
         for var, text in (
             ("auto_replace", "Replace immediately, without showing the result first"),
             ("restore_clipboard", "Restore my previous clipboard after pasting"),
+            ("live_underline", "Underline mistakes as I type, in any application"),
+            ("live_style", "Include style and clarity suggestions, not only mistakes"),
         ):
             tk.Checkbutton(
                 win, text=text, variable=self.vars[var], bg=t.card, fg=t.text,
@@ -480,6 +485,8 @@ class SettingsWindow:
             "defaultAction": self.vars["default_action"].get(),
             "autoReplace": bool(self.vars["auto_replace"].get()),
             "restoreClipboard": bool(self.vars["restore_clipboard"].get()),
+            "liveUnderline": bool(self.vars["live_underline"].get()),
+            "liveStyleSuggestions": bool(self.vars["live_style"].get()),
         }
 
     def _save(self):

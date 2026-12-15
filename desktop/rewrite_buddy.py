@@ -6,6 +6,7 @@ Threading:
   main thread   tkinter mainloop (every widget call happens here)
   tray thread   pystray icon
   hotkey thread Win32 message loop (RegisterHotKey is thread-affine)
+  live thread   reads the focused control and checks it (live.py)
   workers       clipboard capture and model streaming
 Worker threads touch the UI only through root.after(0, ...).
 """
@@ -13,6 +14,7 @@ Worker threads touch the UI only through root.after(0, ...).
 from __future__ import annotations
 
 import ctypes
+import os
 import sys
 import threading
 import time
@@ -23,6 +25,9 @@ from tkinter import messagebox
 
 import core
 import envfile
+import jsengine
+import live as livecheck
+import overlay as overlaywin
 import providers
 import reliability
 import ui
@@ -115,6 +120,14 @@ class App:
         self.hotkey_listener = None
         self.hotkey_thread = None
         self.tray = None
+
+        # Live underlining. All three stay None until someone switches it on,
+        # so an app that never uses it never pays for the word list.
+        self.engine = None
+        self.overlay = None
+        self.live = None
+        self.live_problem = ""
+        self.live_loading = False
 
     # ----------------------------- hotkey -----------------------------------
 
@@ -550,8 +563,10 @@ class App:
 
     def _save_settings(self, new_cfg):
         old_hotkey = self.cfg["hotkey"]
+        was_live = bool(self.cfg.get("liveUnderline"))
         self.cfg = core._merge(self.cfg, new_cfg)
         core.save_config(self.cfg)
+        self._apply_live_settings(was_live)
 
         if self.cfg["hotkey"] != old_hotkey:
             ok, info = self.restart_hotkey()
@@ -567,6 +582,19 @@ class App:
         if problem:
             return f"Saved, but: {problem}", False
         return "Saved.", True
+
+    def _apply_live_settings(self, was_live: bool) -> None:
+        """Follow whatever the saved settings now say about underlining."""
+        now_live = bool(self.cfg.get("liveUnderline"))
+        if now_live and not was_live:
+            self.start_live(announce=True)
+        elif was_live and not now_live:
+            self.stop_live()
+        elif now_live and self.live is not None:
+            # Still on, but the dialect, personal words or rule switches may
+            # have changed; the next check has to use them.
+            self.live.set_options(self.live_options())
+        self._refresh_tray()
 
     def _test_settings(self, candidate_cfg):
         cfg = core._merge(self.cfg, candidate_cfg)
@@ -599,6 +627,94 @@ class App:
 
     # --------------------------------- tray -----------------------------------
 
+    # --------------------------- live underlining ---------------------------
+
+    def live_options(self) -> dict:
+        """The checker settings, in the shape extension/content/checker.js wants."""
+        return {
+            "dialect": self.cfg.get("liveDialect") or "us",
+            "dictionary": list(self.cfg.get("liveDictionary") or []),
+            "style": self.cfg.get("liveStyleSuggestions") is not False,
+        }
+
+    def start_live(self, announce: bool = False) -> bool:
+        """Switch live underlining on, loading the checker if need be."""
+        ok, why = jsengine.available()
+        if not ok:
+            self.live_problem = why
+            self.log.warning("live underlining unavailable: %s", why)
+            if announce:
+                self._notify(f"Live underlining is not available: {why}")
+            return False
+        self.live_problem = ""
+        if self.live is not None and self.live.running:
+            self.live.set_options(self.live_options())
+            return True
+        if self.engine is None:
+            self.engine = jsengine.Engine()
+        if self.engine.ready:
+            return self._live_go(announce)
+        if self.live_loading:
+            return True
+
+        # Loading the word list takes a few seconds. Doing it here would
+        # freeze the tray menu that was just clicked.
+        self.live_loading = True
+
+        def work():
+            loaded = self.engine.load()
+            self.root.after(0, lambda: self._live_loaded(loaded, announce))
+
+        threading.Thread(target=work, name="engine-load", daemon=True).start()
+        return True
+
+    def _live_loaded(self, loaded: bool, announce: bool) -> None:
+        self.live_loading = False
+        if not loaded:
+            self.live_problem = self.engine.error or "the checker would not load"
+            self.log.warning("live underlining: %s", self.live_problem)
+            self._notify(f"Live underlining is off: {self.live_problem}")
+            self.cfg["liveUnderline"] = False
+            self._refresh_tray()
+            return
+        self.log.info("live checker loaded; %s words", self.engine.words)
+        if self.cfg.get("liveUnderline"):
+            self._live_go(announce)
+
+    def _live_go(self, announce: bool = False) -> bool:
+        if self.overlay is None:
+            self.overlay = overlaywin.Overlay(self.root)
+        if self.live is None:
+            self.live = livecheck.LiveChecker(
+                self.root, self.engine, self.overlay,
+                winapi_module=winapi, our_pids=(os.getpid(),),
+                options=self.live_options(),
+                on_problem=self._live_failed)
+        else:
+            self.live.set_options(self.live_options())
+        started = self.live.start()
+        if started and announce:
+            self._notify("Live underlining is on.")
+        return started
+
+    def _live_failed(self, message: str) -> None:
+        self.live_problem = message
+        self.log.warning("live underlining stopped: %s", message)
+        self.root.after(0, lambda: self._notify(f"Live underlining is off: {message}"))
+
+    def stop_live(self) -> None:
+        if self.live is not None:
+            self.live.stop()
+        if self.overlay is not None:
+            self.overlay.hide()
+
+    def _refresh_tray(self) -> None:
+        try:
+            if self.tray:
+                self.tray.update_menu()
+        except Exception:                           # noqa: BLE001
+            pass
+
     def _tray_image(self):
         from PIL import Image, ImageDraw
         for icon_path in icon_candidates():
@@ -622,11 +738,23 @@ class App:
             self.paused = not self.paused
             icon.update_menu()
 
+        def toggle_live(icon, item):
+            wanted = not bool(self.cfg.get("liveUnderline"))
+            self.cfg["liveUnderline"] = wanted
+            core.save_config(self.cfg)
+            # Tk work has to happen on Tk's thread, and this runs on the
+            # tray's; the overlay window is created inside start_live.
+            self.root.after(0, lambda: (self.start_live(announce=True) if wanted
+                                        else self.stop_live()))
+            icon.update_menu()
+
         menu = pystray.Menu(
             pystray.MenuItem(f"Rewrite selection  ({hotkey_label})", lambda i, it: self.on_hotkey(),
                              default=True),
             pystray.MenuItem("Settings\u2026", lambda i, it: self.open_settings()),
             pystray.Menu.SEPARATOR,
+            pystray.MenuItem("Underline mistakes as I type", toggle_live,
+                             checked=lambda it: bool(self.cfg.get("liveUnderline"))),
             pystray.MenuItem("Paused", toggle_pause, checked=lambda it: self.paused),
             pystray.MenuItem("Quit", lambda i, it: self.quit()),
         )
@@ -637,6 +765,10 @@ class App:
 
     def quit(self):
         self._restore_clipboard()
+        try:
+            self.stop_live()
+        except Exception:                           # noqa: BLE001
+            pass
         try:
             if self.tray:
                 self.tray.stop()
@@ -654,6 +786,9 @@ class App:
     def run(self):
         ok, info = self.start_hotkey()
         self.start_tray(info if ok else self.cfg["hotkey"])
+        if self.cfg.get("liveUnderline"):
+            # After the tray exists, so a failure has somewhere to be reported.
+            self.root.after(0, self.start_live)
 
         if not ok:
             self.root.after(300, lambda: messagebox.showwarning(
@@ -770,6 +905,30 @@ def doctor() -> int:
         t.join(timeout=1.5)
     except ValueError as e:
         line(cfg["hotkey"], False, str(e))
+
+    print("\nLive underlining")
+    # note(), not line(): having it switched off is a choice, not a fault,
+    # and --doctor's exit code is what a support script reads.
+    note("switched on" if cfg.get("liveUnderline") else "switched off",
+         "" if cfg.get("liveUnderline") else "turn it on from the tray icon")
+    engine_ok, engine_why = jsengine.available()
+    line("local checker", engine_ok, engine_why or "the extension's own engine")
+    try:
+        import uia as _uia
+        line("accessibility layer", _uia.available(), "UI Automation")
+    except Exception as e:                          # noqa: BLE001
+        line("accessibility layer", False, str(e))
+    if engine_ok:
+        engine = jsengine.Engine()
+        started = time.time()
+        if engine.load():
+            took = time.time() - started
+            found = engine.check("teh cat sat on teh mat")
+            line("word list", True, f"{engine.words:,} words in {took:.1f}s")
+            line("checking works", len(found) == 2,
+                 f"{len(found)} issues in a sentence with 2 mistakes")
+        else:
+            line("word list", False, engine.error)
 
     print("\nClipboard")
     probe = "rewrite-buddy-self-check"

@@ -45,6 +45,13 @@ DEFAULTS = {
     "cacheEntries": 200,
     "requestTimeout": 90,
     "verboseLogging": False,
+    # live underlining (Windows only; reads the focused control through the
+    # accessibility API and checks it in this process -- nothing is sent
+    # anywhere, exactly as in the browser extension)
+    "liveUnderline": False,
+    "liveStyleSuggestions": True,
+    "liveDialect": "us",
+    "liveDictionary": [],
 }
 
 
@@ -89,6 +96,13 @@ def _coerced(cfg: dict) -> dict:
                 # Strings, None, lists -- and NaN/Infinity, which plain
                 # json.load accepts and int() refuses.
                 cfg[key] = default
+        elif isinstance(default, list):
+            # A personal word list that is not a list of words would reach the
+            # checker as one, and the checker would then treat each letter of
+            # a hand-typed string as an accepted word.
+            if not isinstance(value, list) or not all(
+                    isinstance(word, str) for word in value):
+                cfg[key] = list(default)
         elif isinstance(default, str) and not isinstance(value, str):
             cfg[key] = default
     return cfg

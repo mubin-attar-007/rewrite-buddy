@@ -494,5 +494,35 @@ try:
 finally:
     build_exe.EXE = _real_exe
 
+print("\n11. the live-underlining settings survive a hand-edited config")
+live_defaults = {k: v for k, v in core.DEFAULTS.items() if k.startswith("live")}
+check("there are settings for it", set(live_defaults) == {
+          "liveUnderline", "liveStyleSuggestions", "liveDialect", "liveDictionary"},
+      str(sorted(live_defaults)))
+check("it is off by default", core.DEFAULTS["liveUnderline"] is False)
+
+for broken, key, want in [
+    ({"liveUnderline": "yes"}, "liveUnderline", False),
+    ({"liveUnderline": 1}, "liveUnderline", False),
+    ({"liveDialect": 7}, "liveDialect", "us"),
+    ({"liveDialect": None}, "liveDialect", "us"),
+    # A string here would be read as a list of single letters, and every
+    # letter of it would become an accepted word.
+    ({"liveDictionary": "Sevina"}, "liveDictionary", []),
+    ({"liveDictionary": [1, 2]}, "liveDictionary", []),
+    ({"liveDictionary": {"a": 1}}, "liveDictionary", []),
+    ({"liveStyleSuggestions": "off"}, "liveStyleSuggestions", True),
+]:
+    got = core._coerced(core._merge(core.DEFAULTS, broken))[key]
+    check(f"{broken} -> {key}={want!r}", got == want, repr(got))
+
+good = core._coerced(core._merge(core.DEFAULTS, {
+    "liveUnderline": True, "liveDialect": "gb",
+    "liveDictionary": ["Sevina", "Mubin"], "liveStyleSuggestions": False}))
+check("a sensible config is left alone",
+      good["liveUnderline"] is True and good["liveDialect"] == "gb"
+      and good["liveDictionary"] == ["Sevina", "Mubin"]
+      and good["liveStyleSuggestions"] is False, str(good))
+
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

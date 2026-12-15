@@ -364,5 +364,37 @@ finally:
 check("the real App starts un-paused",
       "self.paused = False" in Path_read_init(), "paused did not default to False")
 
+print("\n8. the settings window offers live underlining")
+import core as _core
+_cfg = dict(_core.DEFAULTS)
+_cfg["liveUnderline"] = True
+_cfg["liveStyleSuggestions"] = False
+_root = tk.Tk()
+_root.withdraw()
+_win = ui.SettingsWindow(_root, ui.Theme.current(), _cfg,
+                         on_save=lambda c: ("", True), on_test=lambda c: None,
+                         on_close=lambda: None)
+check("the switch starts where the config left it",
+      _win.vars["live_underline"].get() is True)
+check("so does the style switch", _win.vars["live_style"].get() is False)
+collected = _win.collect()
+check("and both are saved back",
+      collected["liveUnderline"] is True
+      and collected["liveStyleSuggestions"] is False, str(collected)[:120])
+_win.vars["live_underline"].set(False)
+check("switching it off is saved too",
+      _win.collect()["liveUnderline"] is False)
+check("nothing else was disturbed",
+      _win.collect()["hotkey"] == _cfg["hotkey"]
+      and _win.collect()["provider"] == _cfg["provider"])
+try:
+    _win.close()
+except Exception:
+    pass
+try:
+    _root.destroy()
+except tk.TclError:
+    pass
+
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

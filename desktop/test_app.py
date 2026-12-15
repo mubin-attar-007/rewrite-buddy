@@ -373,5 +373,33 @@ check("accept() hands the saved value to the paste thread and clears the hold",
 check("the restore is skipped when the clipboard has moved on",
       "winapi.clipboard_sequence() != seq" in src)
 
+
+print("\n5. live underlining is wired in, and off by default")
+check("it is off until someone asks for it",
+      core.DEFAULTS["liveUnderline"] is False)
+check("the tray offers a switch for it",
+      "Underline mistakes as I type" in src)
+check("the switch is saved, so it survives a restart",
+      "self.cfg[\"liveUnderline\"] = wanted" in src
+      and "core.save_config(self.cfg)" in src)
+tray_body = src.split("    def start_tray(self")[1].split("\n    def ")[0]
+check("the tray thread hands Tk work back to Tk",
+      "self.root.after(0, lambda: (self.start_live" in tray_body)
+check("it starts after the tray exists, so a failure can be reported",
+      "self.root.after(0, self.start_live)" in src)
+check("quitting stops it", "self.stop_live()" in src.split("def quit(self)")[1][:400])
+check("saving settings follows what they now say",
+      "_apply_live_settings" in src)
+start_body = src.split("    def start_live(self")[1].split("\n    def ")[0]
+check("the word list is loaded off Tk's thread",
+      "threading.Thread(target=work" in start_body)
+check("an unavailable engine is reported, not ignored",
+      "jsengine.available()" in start_body and "self.live_problem = why" in start_body)
+options_body = src.split("    def live_options(self")[1].split("\n    def ")[0]
+for key in ("dialect", "dictionary", "style"):
+    check(f"the checker is told about {key}", f'"{key}"' in options_body)
+check("the app never underlines its own windows",
+      "our_pids=(os.getpid(),)" in src)
+
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

@@ -98,6 +98,22 @@ the extension; everywhere else, use this.
 Same seven actions as the extension: Fix, Clarity, Shorten, Professional,
 Friendly, Confident, Custom.
 
+### Underline mistakes as I type
+
+Off until you switch it on, from the tray icon. Once on, mistakes are underlined
+in place in whatever you are typing in — Word, Outlook, a browser, an editor —
+in the same colours the extension uses: red for wrong, blue for hard to read,
+green for bland, purple for the wrong register.
+
+It reads the focused control through the Windows accessibility API, checks the
+text **in this process** with the extension's own checker, and draws on a
+see-through window that clicks pass straight through. Nothing is sent anywhere,
+and password boxes are never read. To change something, select it and press
+`Ctrl+Alt+K` as usual: the underline tells you where, the hotkey does the fix.
+
+`RewriteBuddy.exe --doctor` reports whether the checker, the word list and the
+accessibility layer are all working.
+
 ## How it works
 
 ```
@@ -140,6 +156,10 @@ winapi.py          ctypes Win32: hotkeys, clipboard, SendInput, focus, monitors
 core.py            config + prompts (mirrors ../extension/background/prompts.js)
 providers.py       Gemini, OpenRouter, Ollama — streaming
 ui.py              tkinter panel and settings window
+uia.py             reads other applications' text through UI Automation
+jsengine.py        runs ../extension/content/checker.js inside this process
+overlay.py         the click-through window the underlines are drawn on
+live.py            the loop joining those three: read, check, place, draw
 test_*.py          see Tests
 ```
 
@@ -155,8 +175,15 @@ corrupt file falls back to defaults rather than refusing to start.
 - **The clipboard is used as the transport.** Your previous clipboard is
   restored about half a second after pasting. Turn that off in Settings if it
   interferes with a clipboard manager.
-- **No inline underlines.** This is the rewrite half only — pair it with
-  [Harper](https://writewithharper.com/) for live spell/grammar checking.
+- **Underlines mark, they do not fix.** Clicking an underline to accept a
+  suggestion would mean taking the foreground away from the application you are
+  typing in; `Ctrl+Alt+K` over the selection is how you change something.
+- **Some applications tell Windows nothing about their text.** Anything built on
+  a standard edit control, Word, a browser and Electron apps are all readable; a
+  few that draw their own text are not, and stay unmarked rather than wrongly
+  marked.
+- **Live underlining needs `dukpy`.** It is in `requirements.txt`. Without it the
+  app runs exactly as before and `--doctor` says why the feature is unavailable.
 - **Apps where `Ctrl+C` is not copy** (some terminals, remote-desktop sessions,
   DRM-protected viewers) will not work.
 - Selections are capped at 8,000 characters.
@@ -167,7 +194,9 @@ corrupt file falls back to defaults rather than refusing to start.
 python run_tests.py
 ```
 
-82 checks across four files, no API key and no network needed:
+474 checks across ten files, no API key and no network needed. Nineteen of them
+need the test window to take focus; a run started from another window reports
+455 passed and 3 skips.
 
 - **test_core.py** — shells out to node and proves this app and the extension
   build **byte-identical prompts**, plus config round-trip, corrupt-config
@@ -179,6 +208,16 @@ python run_tests.py
   round trip against a live window.
 - **test_app.py** — registers a real Windows hotkey and proves it by having a
   second listener refused, then released and re-claimed.
+- **test_jsengine.py** — that this app really runs the extension's checker:
+  the whole 275,114-word list, the same suggestions, offsets that survive an
+  emoji, and 2,730 characters checked well inside the 550ms typing budget.
+- **test_uia.py** — a real Win32 edit control, created by the test and read back
+  through UI Automation, including the provider that returns `\r\n` and counts
+  it as one character.
+- **test_overlay.py** — the window styles Windows actually reports: clicks pass
+  through, it cannot be activated, it is not in Alt-Tab, and creating it does
+  not move the foreground away from a window placed in front of it.
+- **test_live.py** — the live loop one tick at a time, mostly its refusals.
 
 The keystroke round trip **skips** rather than fails when Windows' foreground
 lock prevents the test from taking focus (it will, if you are using another

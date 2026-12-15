@@ -16,7 +16,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 FILES = ["test_core.py", "test_providers.py", "test_reliability.py",
-         "test_ui.py", "test_app.py", "test_e2e.py"]
+         "test_ui.py", "test_app.py", "test_e2e.py",
+         "test_jsengine.py", "test_uia.py", "test_overlay.py", "test_live.py"]
 
 SUMMARY = re.compile(r"(\d+) passed, (\d+) failed(?:, (\d+) skipped)?")
 
