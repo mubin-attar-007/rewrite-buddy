@@ -94,6 +94,74 @@
     'approx', 'dept', 'est', 'fig', 'inc', 'ltd', 'no', 'vol', 'am', 'pm',
   ]);
 
+  /* Names people type in lower case every day.
+   *
+   * The word list is built from SCOWL, which is a list of English WORDS. It
+   * has never heard of YouTube, and the rule above only skips a word with a
+   * capital letter in it -- so "youtube", typed the way everybody types it,
+   * reached the spell checker, failed, and came back suggesting "couture".
+   * That one underline is enough to persuade somebody the tool is broken,
+   * because they know perfectly well how youtube is spelt.
+   *
+   * Lower case only: anything with a capital is skipped before this.
+   */
+  const NAMES = new Set([
+    // platforms and sites
+    'youtube', 'google', 'gmail', 'facebook', 'instagram', 'whatsapp',
+    'messenger', 'tiktok', 'snapchat', 'linkedin', 'twitter', 'reddit',
+    'pinterest', 'telegram', 'discord', 'slack', 'zoom', 'skype', 'twitch',
+    'vimeo', 'wikipedia', 'wordpress', 'shopify', 'quora', 'tumblr',
+    'netflix', 'spotify', 'hulu', 'disney', 'amazon', 'ebay', 'etsy',
+    'paypal', 'venmo', 'stripe', 'uber', 'lyft', 'airbnb', 'doordash',
+    'yelp', 'tripadvisor', 'booking', 'expedia', 'alibaba', 'aliexpress',
+    // software and services
+    'github', 'gitlab', 'bitbucket', 'jira', 'confluence', 'trello',
+    'asana', 'notion', 'figma', 'canva', 'dropbox', 'onedrive', 'icloud',
+    'outlook', 'sharepoint', 'salesforce', 'hubspot', 'mailchimp',
+    'quickbooks', 'photoshop', 'illustrator', 'autocad', 'matlab',
+    'wordstar', 'evernote', 'onenote', 'grammarly', 'duolingo', 'coursera',
+    'udemy', 'khanacademy',
+    // devices, platforms, makers
+    'iphone', 'ipad', 'ipod', 'imac', 'macbook', 'airpods', 'android',
+    'samsung', 'xiaomi', 'huawei', 'oneplus', 'motorola', 'nokia', 'lenovo',
+    'asus', 'acer', 'toshiba', 'logitech', 'bluetooth', 'wifi', 'usb',
+    'playstation', 'xbox', 'nintendo', 'nvidia', 'intel', 'macos', 'ios',
+    'linux', 'ubuntu', 'debian', 'fedora', 'android', 'chromebook',
+    // browsers and apps
+    'chrome', 'firefox', 'safari', 'opera', 'brave', 'chromium',
+    // AI
+    'chatgpt', 'openai', 'anthropic', 'gemini', 'copilot', 'midjourney',
+    'huggingface', 'deepseek', 'perplexity',
+    // developer words that are ordinary prose for a lot of people
+    'javascript', 'typescript', 'nodejs', 'npm', 'json', 'html', 'css',
+    'sql', 'nosql', 'mongodb', 'postgres', 'postgresql', 'mysql', 'sqlite',
+    'redis', 'docker', 'kubernetes', 'jenkins', 'terraform', 'ansible',
+    'django', 'flask', 'laravel', 'symfony', 'jquery', 'webpack', 'eslint',
+    'graphql', 'oauth', 'api', 'apis', 'url', 'urls', 'cdn', 'saas',
+    'backend', 'frontend', 'fullstack', 'devops', 'wifi', 'app', 'apps',
+    'login', 'logout', 'signup', 'username', 'filename', 'hostname',
+    'timestamp', 'changelog', 'readme', 'repo', 'repos', 'async',
+    'config', 'configs', 'env', 'dev', 'prod', 'admin', 'auth',
+    'blockchain', 'bitcoin', 'ethereum', 'crypto', 'nft', 'metaverse',
+  ]);
+
+  /* Words carrying an apostrophe where English never puts one.
+   *
+   * French and Italian elide onto the next word -- l'optimisme, d'accord,
+   * dell'arte -- and the result is a single token of nothing but letters and
+   * an apostrophe, which is exactly the shape of an English contraction. One
+   * quoted French phrase in an English essay would otherwise collect an
+   * underline per word.
+   */
+  function isElision(word) {
+    /* An English contraction has a SHORT tail: 't, 's, 'd, 'm, 're, 've,
+     * 'll. A Romance elision is followed by a whole word -- l'optimisme,
+     * dell'arte -- so a tail of three letters or more is the giveaway.
+     * It also catches o'clock and y'all, which costs nothing: the only
+     * consequence of skipping a word here is that it is not underlined. */
+    return /'[a-z]{3,}/.test(word);
+  }
+
   const TYPE = { SPELLING: 'spelling', GRAMMAR: 'grammar', STYLE: 'style' };
 
   /* ----------------------------- the word list ---------------------------- */
@@ -406,6 +474,8 @@
         // Stretched for effect: "sooo", "ahhh", "hmmm".
         if (/(.)\1\1/.test(word)) continue;
         if (ABBREVIATIONS.has(word)) continue;
+        if (NAMES.has(word)) continue;
+        if (isElision(word)) continue;
 
         considered += 1;
         if (isKnown(word)) continue;

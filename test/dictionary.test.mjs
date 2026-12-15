@@ -342,5 +342,35 @@ console.log('\n13. the generated file itself');
   }
 }
 
+console.log('\nNames people type in lower case');
+/* The word list is a list of English WORDS, built from SCOWL, and has never
+ * heard of YouTube. Typed the way everybody types it -- no capital -- it
+ * reached the spell checker, failed, and came back suggesting "couture". */
+for (const word of ['youtube', 'gmail', 'github', 'whatsapp', 'iphone',
+                    'tiktok', 'linkedin', 'netflix', 'paypal', 'android',
+                    'chatgpt', 'instagram', 'dropbox', 'notion', 'figma']) {
+  ok(`${word} is not a misspelling`,
+     misspelled(`i use ${word} every day`).length === 0,
+     names(misspelled(`i use ${word} every day`)));
+}
+ok('and none of them is offered a replacement',
+   check('i open youtube and gmail on my iphone')
+     .every((i) => i.type !== 'spelling'));
+ok('a real typo beside a brand name is still caught',
+   misspelled('i open youtube and recieve mail').includes('recieve'));
+
+console.log('\nWords that carry an apostrophe where English never does');
+/* French and Italian elide onto the next word, which produces a token of
+ * letters and an apostrophe -- exactly the shape of an English contraction.
+ * One quoted phrase would otherwise collect an underline per word. */
+for (const word of ["l'optimisme", "d'accord", "dell'arte", "c'est"]) {
+  ok(`${word} is left alone`, misspelled(`he wrote ${word} there`).length === 0,
+     names(misspelled(`he wrote ${word} there`)));
+}
+ok("but o'clock and y'all are still ordinary English",
+   isKnown("o'clock") || misspelled('at five o\'clock').length === 0);
+ok('and a genuine contraction still works',
+   misspelled("i don't know what they're doing").length === 0);
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
