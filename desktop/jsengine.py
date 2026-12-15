@@ -28,7 +28,7 @@ from pathlib import Path
 # The checking half of the extension, in dependency order. underline.js,
 # badge.js and live.js are the browser's drawing and driving layer; Windows
 # has its own in overlay.py and live.py.
-SCRIPTS = ("rules.js", "phrases.js", "checker.js")
+SCRIPTS = ("rules.js", "phrases.js", "checker.js", "aiedits.js")
 DICTIONARY = "dictionary.js"
 
 # checker.js stops at 20,000 characters itself; matching that here means the
@@ -219,6 +219,54 @@ class Engine:
         except ValueError:
             return []
         return [i for i in issues if isinstance(i, dict) and _sane(i, len16(text))]
+
+
+    # -- the model's half --------------------------------------------------
+
+    def ai_prompt(self, text: str, options: dict | None = None) -> str:
+        """The proofreading instruction, built by the shared JavaScript.
+
+        It lives there rather than here so that the browser half and this one
+        ask the model exactly the same thing; test_core.py already proves the
+        rewrite prompts match byte for byte, and this is the same bargain.
+        """
+        return self._js("prompt", text, options or {}) or ""
+
+    def ai_issues(self, original: str, corrected: str) -> list[dict]:
+        """What the model changed, as issues in checker.js's own shape."""
+        out = self._js("editsFrom", original, corrected)
+        if not isinstance(out, list):
+            return []
+        limit = len16(original)
+        return [i for i in out if isinstance(i, dict) and _sane(i, limit)]
+
+    def ai_clean(self, reply: str, original: str) -> str | None:
+        """The corrected text, pulled out of whatever the model sent back."""
+        out = self._js("cleanReply", reply, original)
+        return out if isinstance(out, str) and out else None
+
+    def _js(self, fn: str, *args):
+        payload = json.dumps(list(args))
+        with self._lock:
+            ctx = self._ctx
+            if ctx is None:
+                return None
+            try:
+                out = ctx.evaljs(
+                    "(function (raw) {"
+                    "  var a = JSON.parse(raw);"
+                    f"  return JSON.stringify(window.__rbAiEdits.{fn}"
+                    "    .apply(null, a));"
+                    f"}})({json.dumps(payload)})")
+            except Exception as exc:                # noqa: BLE001
+                self._error = f"the model's edits could not be read: {exc}"
+                return None
+        if isinstance(out, bytes):
+            out = out.decode("utf-8", "replace")
+        try:
+            return json.loads(out) if out else None
+        except ValueError:
+            return None
 
 
 def _sane(issue: dict, length: int) -> bool:

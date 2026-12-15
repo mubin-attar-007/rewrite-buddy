@@ -25,6 +25,7 @@ from tkinter import messagebox
 
 import core
 import envfile
+import aicheck
 import badge as badgewin
 import card as cardwin
 import jsengine
@@ -130,6 +131,7 @@ class App:
         self.card = None
         self.badge = None
         self.panel = None
+        self.ai = None
         self.live = None
         self.live_problem = ""
         self.live_loading = False
@@ -599,7 +601,18 @@ class App:
             # Still on, but the dialect, personal words or rule switches may
             # have changed; the next check has to use them.
             self.live.set_options(self.live_options())
+            self._apply_grammar_setting()
         self._refresh_tray()
+
+    def _apply_grammar_setting(self) -> None:
+        """Start or stop the model's half without restarting the rest."""
+        wanted = self.cfg.get("liveGrammar") is not False
+        if self.ai is None:
+            return
+        if wanted and not self.ai.running:
+            self.ai.start()
+        elif not wanted and self.ai.running:
+            self.ai.stop()
 
     def _test_settings(self, candidate_cfg):
         cfg = core._merge(self.cfg, candidate_cfg)
@@ -695,10 +708,15 @@ class App:
             self.badge = badgewin.Badge(self.root, self.theme)
         if self.panel is None:
             self.panel = badgewin.Panel(self.root, self.theme)
+        if self.ai is None and self.cfg.get("liveGrammar") is not False:
+            # Grammar is the model's job: the offline checker finds about one
+            # mistake in six on its own. See aicheck.py for the measurements.
+            self.ai = aicheck.AiChecker(self.engine, lambda: self.cfg,
+                                        on_problem=self._live_failed)
         if self.live is None:
             self.live = livecheck.LiveChecker(
                 self.root, self.engine, self.overlay, card=self.card,
-                badge=self.badge, panel=self.panel,
+                badge=self.badge, panel=self.panel, ai=self.ai,
                 winapi_module=winapi, our_pids=(os.getpid(),),
                 options=self.live_options(),
                 ignored=self.cfg.get("liveIgnored") or [],
@@ -968,6 +986,21 @@ def doctor() -> int:
             line("word list", True, f"{engine.words:,} words in {took:.1f}s")
             line("checking works", len(found) == 2,
                  f"{len(found)} issues in a sentence with 2 mistakes")
+            if cfg.get("liveGrammar") is False:
+                note("grammar by the model", "switched off in Settings")
+            else:
+                try:
+                    import aicheck as _aicheck
+                    checker = _aicheck.AiChecker(engine, lambda: cfg)
+                    started = time.time()
+                    issues = checker._ask("i has went to the store yesterday")
+                    took = time.time() - started
+                    line("grammar by the model", bool(issues),
+                         f"{len(issues)} correction"
+                         f"{'' if len(issues) == 1 else 's'} in {took:.1f}s"
+                         if issues else "the model found nothing to fix")
+                except Exception as e:              # noqa: BLE001
+                    line("grammar by the model", False, str(e)[:110])
         else:
             line("word list", False, engine.error)
 

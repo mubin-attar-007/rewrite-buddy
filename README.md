@@ -392,7 +392,49 @@ overlay.py ───── draws squiggles on a click-through window above every
         ↓
 badge.py ─────── puts a counter in the corner of the box, and the card
 card.py           under the word you point at — either one fixes it in place
+
+when the typing stops
+        ↓
+aicheck.py ───── sends the paragraph to your model and asks for it corrected
+        ↓
+aiedits.js ───── works out what changed, and turns that into more underlines
 ```
+
+**Two checkers, not one.** The local one runs every quarter second, offline,
+and is what underlines a misspelling the instant you type it. The model is asked
+only once the typing stops, answers on its own thread, and is what finds the
+missing comma, the wrong tense and the missing article. Its suggestions arrive
+as ordinary issues, so the squiggle, the card and the badge cannot tell which
+half found what.
+
+Why both, measured rather than guessed — the figures are from the
+[BEA-2019 benchmark](https://www.cl.cam.ac.uk/research/nl/bea2019st/), 4,384
+sentences with every mistake marked and typed by hand:
+
+| What a proofreader marked | Local checker alone | With the model |
+|---|---|---|
+| Spelling | **88%** | **100%** |
+| Capitalisation and spacing | 26% | 74% |
+| Punctuation | 5% | 44% |
+| Verbs — tense, agreement, form | 0% | 49% |
+| Articles (a / an / the) | 0% | 74% |
+| Prepositions | 0% | 50% |
+| Nouns — singular and plural | 0% | 48% |
+| **Overall F0.5** | **20.0** | **46.1** |
+
+Spelling is a word list, and a word list does that job very well. The rest needs
+to read the sentence, and no number of hand-written rules gets there: the most
+mature rule engine in the world scores about half what a model does on the same
+benchmark. So the model does the grammar.
+
+Two honest caveats. The first two columns are the whole 4,384-sentence set; the
+third is a 108-sentence sample of it, because every sentence there is an API
+request. And the scorer is a simplified one — spans that overlap count as a
+detection, and a correction counts only when the top suggestion reproduces the
+annotator's sentence exactly. Grammarly's own published system scores 72.4 on
+this benchmark with the official scorer, so this is a large step towards that
+rather than a dead heat. The measuring script lives in the history of this
+work, and re-running it is how the next step gets judged.
 
 **It is the same checker.** `jsengine.py` embeds a small JavaScript engine and loads
 `rules.js`, `phrases.js`, `checker.js` and the 275,000-word list straight out of
@@ -491,6 +533,7 @@ desktop/              the Windows app; build_exe.py packages it into one .exe
   uia.py              reads other applications' text through UI Automation
   jsengine.py         runs extension/content/checker.js inside this process
   overlay.py          the click-through window the squiggles are drawn on
+  aicheck.py          asks the model about the paragraph, on its own thread
   card.py             the fix-it card, and the window plumbing it shares
   badge.py            the circle in the corner of the box, and its list
   live.py             the loop that joins those five together
@@ -573,8 +616,8 @@ npm test          # unit tests, then the real-browser pass
 npm run test:unit # jsdom only
 ```
 
-**2,257 checks in total** — 1,448 for the extension in jsdom, 140 in real headless Chrome,
-626 for the desktop app, 43 for the share-safety scanner. None need a network or an
+**2,334 checks in total** — 1,471 for the extension in jsdom, 140 in real headless Chrome,
+680 for the desktop app, 43 for the share-safety scanner. None need a network or an
 API key, and none talk to a model. One further suite is manual and does need a key:
 [the shipped exe through the real hotkey](#the-one-test-that-is-not-automatic).
 
@@ -646,7 +689,7 @@ jsdom also has no `document.execCommand`, so the suite exercises the **manual** 
 fallbacks. Chrome takes the `execCommand` path first because it preserves the native undo
 stack. Both matter; only the fallback is covered automatically.
 
-Desktop app (`cd desktop && python run_tests.py`, 626 checks across twelve suites; a
+Desktop app (`cd desktop && python run_tests.py`, 680 checks across thirteen suites; a
 handful need the test window to take focus, which Windows refuses to a background
 process, so a run started from another window reports those as skipped rather than
 failed): prompt parity with
@@ -655,7 +698,7 @@ providers against stubbed HTTP, the real tkinter panel driven end to end, a genu
 synthetic `Ctrl+C`/`Ctrl+V` round trip against a live window, and a real Windows hotkey
 registration proved by a second listener being refused.
 
-The six suites behind live underlining are worth naming separately, because four of
+The seven suites behind live underlining are worth naming separately, because four of
 them talk to Windows rather than to a stub:
 
 | Suite | Checks | What it covers |
@@ -665,6 +708,7 @@ them talk to Windows rather than to a stub:
 | [desktop/test_overlay.py](desktop/test_overlay.py) | 42 | The window styles Windows actually reports: click-through, never activated, not in Alt-Tab. That creating and drawing on it does not move the foreground away from a real window placed in front of it. That its colours still match `extension/content/underline.js`. That after being hidden and drawn again the window Windows reports is where the marks are — it once sat at -32000,-32000 reporting itself drawn, at the right size, with the right marks on it. |
 | [desktop/test_card.py](desktop/test_card.py) | 26 | The card against Windows: that the pointer really lands on it, that it never takes the foreground, and that the window is where it says it is. |
 | [desktop/test_badge.py](desktop/test_badge.py) | 58 | The circle and its list: where the dot goes for a field half off the screen, what colour it takes from a mixture of issues, that the pointer hits the round part, and that clicking a row in the list runs that row's fix. |
+| [desktop/test_aicheck.py](desktop/test_aicheck.py) | 49 | The model's half, against a stubbed provider: the throttle, the backoff when a free key's quota runs out, what happens to a reply that is not a correction, and the diff that turns corrected text back into underlines in the right places. |
 | [desktop/test_live.py](desktop/test_live.py) | 88 | The loop, one tick at a time against fakes. Mostly the refusals: not when the window is behind, not over our own windows, not before the checker has loaded, and not when the text read back is not the text that was checked. Also that every drawing order reaches the window it is addressed to, after one quietly did not. |
 
 ## Sharing this with someone else
@@ -732,6 +776,15 @@ If a key has ever left your machine, treat it as burned and
 - **The card and the badge are pointer-driven.** Pointing at a word opens the card and
   clicking the circle opens the list, but there is no keyboard route to either; the
   keyboard route to a rewrite is still `Ctrl+Alt+K` over a selection.
+- **Grammar checking sends the paragraph you are editing to your model.** Spelling stays
+  local and offline; grammar does not, because it cannot. Turn it off in Settings and the
+  app goes back to being entirely local, with the accuracy that implies.
+- **A free API key will rate-limit it.** Measured against Gemini's free tier, four
+  requests at once had 89 of 120 refused. The checker backs off when that happens —
+  doubling the gap up to about a request every 45 seconds — rather than failing. Spelling
+  carries on regardless.
+- **The model is asked for minimal corrections, and sometimes changes more than that.**
+  Every suggestion is yours to take or ignore, and nothing is applied until you click it.
 - **A correction is typed, not pasted.** It goes in as synthetic keystrokes, which an
   application that filters input can refuse. The checks before it is sent mean a refusal
   shows up as nothing happening rather than as text in the wrong place.

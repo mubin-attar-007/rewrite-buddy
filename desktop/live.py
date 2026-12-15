@@ -62,6 +62,25 @@ def key_of(issue: dict) -> str:
             f"{(issue.get('text') or '').strip().lower()}")
 
 
+def _signature(issues) -> tuple:
+    """What is drawn, reduced to what a redraw would change."""
+    return tuple((i["start"], i["end"], i.get("rule") or i.get("type"))
+                 for i in issues)
+
+
+class _NoModel:
+    """Stands in when there is no model: the app behaves exactly as before."""
+
+    def want(self, text, settled):
+        return None
+
+    def issues_for(self, text):
+        return None
+
+    def forget(self):
+        return None
+
+
 def inside(point, rect, slack: int = 0) -> bool:
     """Is the pointer on this rectangle?"""
     if rect is None:
@@ -79,7 +98,7 @@ class Watcher:
                  root_of=None, pid_of=None, our_pids=(), options=None,
                  skip_windows=(), cursor=None, open_card=None,
                  close_card=None, card_bounds=None, typist=None,
-                 badge=None, close_panel=None):
+                 badge=None, close_panel=None, ai=None):
         self._reader = reader
         self._engine = engine
         self._show = show
@@ -94,13 +113,16 @@ class Watcher:
         self._close_card = close_card or (lambda: None)
         self._card_bounds = card_bounds or (lambda: None)
         self._type = typist or (lambda text: False)
+        self._ai = ai or _NoModel()
         self._badge = badge or (lambda issues, rect: None)
         self._close_panel = close_panel or (lambda: None)
         self.options = dict(options or {})
 
         self.text = ""           # what the control held at the last tick
         self.checked = None      # what we last ran the checker over
-        self.issues = []
+        self.issues = []         # what is on screen: local plus the model's
+        self.local = []          # what the offline checker found
+        self.signature = None    # so a redraw happens only when it must
         self.marks = []
         self.anchor = None       # rectangles of the first mark, to spot scrolling
         self.changed_at = 0.0
@@ -158,13 +180,20 @@ class Watcher:
             if not kept:
                 return "typing"
 
-        if self.checked != text and now - self.changed_at >= IDLE_SECONDS:
-            found = self._engine.check(text, self.options)
-            if self.ignored:
-                found = [i for i in found if key_of(i) not in self.ignored]
-            self.issues = found[:MAX_ISSUES]
+        settled = now - self.changed_at
+        if self.checked != text and settled >= IDLE_SECONDS:
+            self.local = self._engine.check(text, self.options)[:MAX_ISSUES]
             self.checked = text
-            return self._draw(doc)
+
+        if self.checked == text:
+            # The model is asked only once the typing has actually stopped,
+            # and answers on its own thread; until it does, what is drawn is
+            # exactly what the offline checker found.
+            self._ai.want(text, settled)
+            merged = self._merged(text)
+            if _signature(merged) != self.signature:
+                self.issues = merged
+                return self._draw(doc)
 
         if self.drawn and self._moved(doc):
             return self._draw(doc)
@@ -202,11 +231,46 @@ class Watcher:
             self._hide()
             self.drawn = False
             self.anchor = None
+            self.signature = _signature(self.issues)
             return "nothing-to-draw"
         self._show(marks, box)
         self.drawn = True
+        self.signature = _signature(self.issues)
         self.anchor = self._probe(doc)
         return "drawn"
+
+    def _merged(self, text: str) -> list:
+        """The offline checker's issues, plus whatever the model adds.
+
+        Local first: it is instant, needs no network, and offers three
+        spellings where the model offers one. The model fills the gaps it
+        cannot reach -- the commas, the verb tenses, the articles -- and any
+        issue of its that lands on a span the local checker has already
+        claimed is dropped, so one mistake is never underlined twice.
+        """
+        out = [i for i in self.local if key_of(i) not in self.ignored]
+        for issue in self._ai.issues_for(text) or []:
+            if key_of(issue) in self.ignored:
+                continue
+            clash = [seen for seen in out
+                     if issue["start"] < seen["end"]
+                     and seen["start"] < issue["end"]]
+            if not clash:
+                out.append(issue)
+                continue
+            # The model is correcting a longer stretch than the local rule
+            # spotted -- "i has went" where the rule only saw "i". That is the
+            # whole reason the model is here, so it takes the span.
+            wider = (all(issue["start"] <= seen["start"]
+                         and seen["end"] <= issue["end"] for seen in clash)
+                     and issue["end"] - issue["start"]
+                     > max(seen["end"] - seen["start"] for seen in clash))
+            if wider:
+                for seen in clash:
+                    out.remove(seen)
+                out.append(issue)
+        out.sort(key=lambda i: i["start"])
+        return out[:MAX_ISSUES]
 
     def _probe(self, doc):
         """Where the first underlined word is, so a move can be noticed."""
@@ -371,6 +435,9 @@ class Watcher:
         self.text = ""
         self.checked = None
         self.issues = []
+        self.local = []
+        self.signature = None
+        self._ai.forget()
         self.marks = []
         self.placed = []
         self.anchor = None
@@ -388,7 +455,7 @@ class LiveChecker:
                  winapi_module=None, our_pids=(), options=None,
                  poll=POLL_SECONDS, on_problem=None, card=None,
                  on_ignore=None, on_learn=None, ignored=(), badge=None,
-                 panel=None):
+                 panel=None, ai=None):
         self._root = root
         self._engine = engine
         self._overlay = overlay
@@ -401,6 +468,7 @@ class LiveChecker:
         self._card = card
         self._badge = badge
         self._panel = panel
+        self._ai = ai
         self._on_ignore = on_ignore or (lambda issue: None)
         self._on_learn = on_learn or (lambda word: None)
         self._ignored = set(ignored or ())
@@ -460,6 +528,8 @@ class LiveChecker:
         if self._panel is not None and not self._panel.start():
             self._on_problem("the suggestion list could not be created")
             self._panel = None
+        if self._ai is not None:
+            self._ai.start()
         self._stop.clear()
         self._thread = threading.Thread(target=self._run, name="live", daemon=True)
         self._thread.start()
@@ -468,6 +538,8 @@ class LiveChecker:
 
     def stop(self) -> None:
         self._stop.set()
+        if self._ai is not None:
+            self._ai.stop()
         thread, self._thread = self._thread, None
         if thread is not None:
             thread.join(timeout=2.0)
@@ -552,6 +624,7 @@ class LiveChecker:
             open_card=self._open_card,
             close_card=lambda: self._post("card", self._hide_card),
             card_bounds=(lambda: self._card.bounds) if self._card else None,
+            ai=self._ai,
             badge=self._on_badge,
             close_panel=lambda: self._post("badge", self._close_panel),
             our_pids=self._our_pids,

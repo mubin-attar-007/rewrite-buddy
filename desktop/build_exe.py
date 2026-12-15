@@ -52,6 +52,7 @@ ENGINE_FILES = [
     (ROOT / "extension" / "content" / "rules.js", "engine"),
     (ROOT / "extension" / "content" / "phrases.js", "engine"),
     (ROOT / "extension" / "content" / "checker.js", "engine"),
+    (ROOT / "extension" / "content" / "aiedits.js", "engine"),
     (ROOT / "extension" / "background" / "dictionary.js", "engine"),
 ]
 

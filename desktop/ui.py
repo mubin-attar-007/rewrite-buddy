@@ -345,6 +345,8 @@ class SettingsWindow:
             "auto_replace": tk.BooleanVar(value=bool(cfg["autoReplace"])),
             "restore_clipboard": tk.BooleanVar(value=bool(cfg["restoreClipboard"])),
             "live_underline": tk.BooleanVar(value=bool(cfg.get("liveUnderline"))),
+            "live_grammar": tk.BooleanVar(
+                value=cfg.get("liveGrammar") is not False),
             "live_style": tk.BooleanVar(
                 value=cfg.get("liveStyleSuggestions") is not False),
         }
@@ -415,6 +417,8 @@ class SettingsWindow:
             ("auto_replace", "Replace immediately, without showing the result first"),
             ("restore_clipboard", "Restore my previous clipboard after pasting"),
             ("live_underline", "Underline mistakes as I type, in any application"),
+            ("live_grammar",
+             "Check grammar with the model (uses your API key)"),
             ("live_style", "Include style and clarity suggestions, not only mistakes"),
         ):
             tk.Checkbutton(
@@ -487,6 +491,7 @@ class SettingsWindow:
             "restoreClipboard": bool(self.vars["restore_clipboard"].get()),
             "liveUnderline": bool(self.vars["live_underline"].get()),
             "liveStyleSuggestions": bool(self.vars["live_style"].get()),
+            "liveGrammar": bool(self.vars["live_grammar"].get()),
         }
 
     def _save(self):

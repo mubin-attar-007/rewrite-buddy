@@ -120,6 +120,17 @@ so the caret never moves and your typing is never interrupted.
 
 `Ctrl+Alt+K` over a selection still does a full rewrite, as before.
 
+**Spelling is local; grammar is the model's job.** The word list runs in this
+process, offline, and underlines a typo the moment you make one. When the
+typing stops for a second, the paragraph goes to whichever model you have
+configured and comes back corrected; what changed becomes more underlines.
+That split is not a preference, it is a measurement: on the BEA-2019
+benchmark the local checker finds 88% of misspellings and about 1% of the
+mistakes in punctuation, verbs and articles, which together are more than
+half of everything a proofreader marks.
+
+Turn grammar checking off in Settings and the app is entirely local again.
+
 `RewriteBuddy.exe --doctor` reports whether the checker, the word list and the
 accessibility layer are all working.
 
@@ -168,6 +179,7 @@ ui.py              tkinter panel and settings window
 uia.py             reads other applications' text through UI Automation
 jsengine.py        runs ../extension/content/checker.js inside this process
 overlay.py         the click-through window the underlines are drawn on
+aicheck.py         asks the model about the paragraph, on its own thread
 card.py            the fix-it card, and the window plumbing it shares
 badge.py           the circle in the corner of the box, and the list it opens
 live.py            the loop joining those five: read, check, place, draw, fix
@@ -188,6 +200,9 @@ corrupt file falls back to defaults rather than refusing to start.
   interferes with a clipboard manager.
 - **The card and the circle are pointer-driven.** There is no keyboard route to
   either; `Ctrl+Alt+K` over a selection is still the keyboard route to a rewrite.
+- **Grammar checking sends the paragraph you are editing to your model**, and a
+  free API key will rate-limit it. The checker backs off and keeps going;
+  spelling never stops, because it never left the machine.
 - **A correction is typed, not pasted.** An application that filters synthetic
   input can refuse it, in which case nothing happens rather than something
   landing in the wrong place.
@@ -207,7 +222,7 @@ corrupt file falls back to defaults rather than refusing to start.
 python run_tests.py
 ```
 
-626 checks across twelve files, no API key and no network needed. A few need the
+680 checks across thirteen files, no API key and no network needed. A few need the
 test window to take focus, which Windows refuses to a background process; a run
 started from another window reports those as skipped rather than failed.
 
@@ -235,6 +250,9 @@ started from another window reports those as skipped rather than failed.
 - **test_badge.py** — the circle and its list: where the dot goes for a field
   half off the screen, what colour a mixture of issues gives it, that the
   pointer hits the round part, and that clicking a row runs that row's fix.
+- **test_aicheck.py** — the model's half against a stubbed provider: the
+  throttle, the backoff when the quota runs out, what happens to a reply that
+  is not a correction, and the diff that turns corrected text into underlines.
 - **test_live.py** — the live loop one tick at a time, mostly its refusals.
 
 The keystroke round trip **skips** rather than fails when Windows' foreground

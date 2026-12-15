@@ -504,12 +504,17 @@ print("\n11. the live-underlining settings survive a hand-edited config")
 live_defaults = {k: v for k, v in core.DEFAULTS.items() if k.startswith("live")}
 check("there are settings for it", set(live_defaults) == {
           "liveUnderline", "liveStyleSuggestions", "liveDialect",
-          "liveDictionary", "liveIgnored"},
+          "liveDictionary", "liveIgnored", "liveGrammar"},
       str(sorted(live_defaults)))
 check("it is off by default", core.DEFAULTS["liveUnderline"] is False)
+check("but grammar checking is on once it is switched on",
+      core.DEFAULTS["liveGrammar"] is True)
 
 for broken, key, want in [
     ({"liveUnderline": "yes"}, "liveUnderline", False),
+    ({"liveGrammar": "no"}, "liveGrammar", True),
+    ({"liveGrammar": 0}, "liveGrammar", True),
+    ({"liveGrammar": False}, "liveGrammar", False),
     ({"liveUnderline": 1}, "liveUnderline", False),
     ({"liveDialect": 7}, "liveDialect", "us"),
     ({"liveDialect": None}, "liveDialect", "us"),

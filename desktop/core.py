@@ -53,6 +53,7 @@ DEFAULTS = {
     "liveDialect": "us",
     "liveDictionary": [],
     "liveIgnored": [],
+    "liveGrammar": True,
 }
 
 
