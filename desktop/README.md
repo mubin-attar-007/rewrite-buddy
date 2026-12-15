@@ -194,9 +194,9 @@ corrupt file falls back to defaults rather than refusing to start.
 python run_tests.py
 ```
 
-474 checks across ten files, no API key and no network needed. Nineteen of them
+479 checks across ten files, no API key and no network needed. Nineteen of them
 need the test window to take focus; a run started from another window reports
-455 passed and 3 skips.
+460 passed and 3 skips.
 
 - **test_core.py** — shells out to node and proves this app and the extension
   build **byte-identical prompts**, plus config round-trip, corrupt-config

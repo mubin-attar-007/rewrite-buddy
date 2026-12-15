@@ -552,8 +552,8 @@ npm test          # unit tests, then the real-browser pass
 npm run test:unit # jsdom only
 ```
 
-**2,105 checks in total** — 1,448 for the extension in jsdom, 140 in real headless Chrome,
-474 for the desktop app, 43 for the share-safety scanner. None need a network or an
+**2,110 checks in total** — 1,448 for the extension in jsdom, 140 in real headless Chrome,
+479 for the desktop app, 43 for the share-safety scanner. None need a network or an
 API key, and none talk to a model. One further suite is manual and does need a key:
 [the shipped exe through the real hotkey](#the-one-test-that-is-not-automatic).
 
@@ -625,9 +625,9 @@ jsdom also has no `document.execCommand`, so the suite exercises the **manual** 
 fallbacks. Chrome takes the `execCommand` path first because it preserves the native undo
 stack. Both matter; only the fallback is covered automatically.
 
-Desktop app (`cd desktop && python run_tests.py`, 474 checks across ten suites; 19 of
+Desktop app (`cd desktop && python run_tests.py`, 479 checks across ten suites; 19 of
 them need the test window to take focus, which Windows refuses to a background process,
-so a run started from another window reports 455 passed and 3 skips): prompt parity with
+so a run started from another window reports 460 passed and 3 skips): prompt parity with
 the extension proved byte-for-byte against `extension/background/prompts.js`, all three
 providers against stubbed HTTP, the real tkinter panel driven end to end, a genuine
 synthetic `Ctrl+C`/`Ctrl+V` round trip against a live window, and a real Windows hotkey
