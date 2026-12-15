@@ -97,6 +97,21 @@ user32.GetAncestor.argtypes = [wintypes.HWND, ctypes.c_uint]
 user32.IsWindowVisible.restype = wintypes.BOOL
 user32.IsWindowVisible.argtypes = [wintypes.HWND]
 
+
+class RECT(ctypes.Structure):
+    _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long),
+                ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+
+user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(RECT)]
+
+
+def real_rect(hwnd):
+    """Where Windows says the window is -- not where we asked for it."""
+    r = RECT()
+    user32.GetWindowRect(hwnd, ctypes.byref(r))
+    return (r.left, r.top, r.right - r.left, r.bottom - r.top)
+
 print("\n5. the real window")
 root = tk.Tk()
 root.withdraw()
@@ -146,6 +161,13 @@ else:
     time.sleep(0.3)
     root.update()
     check("a mark is drawn", drawn == 1, str(drawn))
+    # Not "did we ask for the right geometry" but "did the window go there".
+    # A window that reports one position and occupies another draws every
+    # underline in the wrong place while every other check still passes.
+    where = real_rect(hwnd)
+    check("the window really is where the mark is",
+          abs(where[0] - 300) <= 2 and abs(where[1] - 300) <= 2,
+          f"asked for 300,300; Windows says {where}")
     check("and the foreground still has not moved",
           winapi.get_foreground_window() == before_fg)
     style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
@@ -163,6 +185,24 @@ else:
     check("hiding parks it off screen rather than unmapping it",
           user32.IsWindowVisible(hwnd) and layer._geometry[0] == overlay.PARKED[0],
           str(layer._geometry))
+    parked = real_rect(hwnd)
+    check("and Windows really did park it, not just Tk",
+          parked[0] <= -30000, str(parked))
+
+    # The bug this pair of checks exists for: after a hide, Tk applied the
+    # SIZE of the next show but kept the parked POSITION, so the overlay
+    # reported itself drawn, at the right size, with the right marks on it,
+    # from -32000,-32000. Every check above still passed.
+    drawn = layer.show([(640.0, 420.0, 40.0, 18.0, "spelling")], None)
+    root.update()
+    time.sleep(0.3)
+    root.update()
+    back = real_rect(hwnd)
+    check("drawing again after a hide comes back from the parking space",
+          drawn == 1 and abs(back[0] - 640) <= 2 and abs(back[1] - 420) <= 2,
+          f"asked for 640,420; Windows says {back}")
+    check("and it is the size of the mark, not one pixel",
+          back[2] >= 40 and back[3] >= 18, str(back))
 
     marks_outside = [(10.0, 10.0, 20.0, 10.0, "spelling")]
     check("a mark entirely outside its control draws nothing",

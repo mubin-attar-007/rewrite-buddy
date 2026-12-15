@@ -42,9 +42,16 @@ user32.GetAncestor.restype = wintypes.HWND
 user32.GetAncestor.argtypes = [wintypes.HWND, ctypes.c_uint]
 user32.ShowWindow.restype = wintypes.BOOL
 user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.SetWindowPos.restype = wintypes.BOOL
+user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int,
+                                ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                ctypes.c_uint]
 
 GA_ROOT = 2
 SW_SHOWNOACTIVATE = 4
+HWND_TOPMOST = -1
+SWP_NOSIZE = 0x0001
+SWP_NOACTIVATE = 0x0010
 GWL_EXSTYLE = -20
 WS_EX_TRANSPARENT = 0x00000020
 WS_EX_LAYERED = 0x00080000
@@ -122,6 +129,7 @@ class Overlay:
         self._root = root
         self._window: tk.Toplevel | None = None
         self._canvas: tk.Canvas | None = None
+        self._hwnd = None
         self._geometry: tuple[int, int, int, int] | None = None
         self._shown = False
         self._ready = False
@@ -169,18 +177,34 @@ class Overlay:
         # typing. Tk still moves and resizes it afterwards.
         before = winapi.get_foreground_window()
         root_hwnd = user32.GetAncestor(wintypes.HWND(int(win.winfo_id())), GA_ROOT)
-        user32.ShowWindow(root_hwnd or wintypes.HWND(int(win.winfo_id())),
-                          SW_SHOWNOACTIVATE)
+        self._hwnd = root_hwnd or wintypes.HWND(int(win.winfo_id()))
+        user32.ShowWindow(self._hwnd, SW_SHOWNOACTIVATE)
         win.update_idletasks()
-        win.geometry(f"1x1+{PARKED[0]}+{PARKED[1]}")
-        win.update_idletasks()
-        self._geometry = (PARKED[0], PARKED[1], 1, 1)
+        self._put(PARKED[0], PARKED[1], 1, 1)
         # Belt and braces: if some future Tk maps it differently and the
         # foreground does move, put it back rather than leave it stolen.
         after = winapi.get_foreground_window()
         if before and after and after != before:
             winapi.focus_window(before)
         self._ready = True
+
+    def _put(self, left: int, top: int, width: int, height: int) -> None:
+        """Size with Tk, move with Windows.
+
+        Not one geometry() call, because Tk applies the size of a window it
+        believes is withdrawn but files the position away until it maps it --
+        and this window is mapped by Windows, so Tk never will. The symptom
+        is the worst kind: the overlay reports itself drawn, at the right
+        size, with the right marks on it, while sitting at -32000,-32000
+        where nobody can see it. The card learned this first; this is the
+        same lesson, in the window it matters most for.
+        """
+        self._window.geometry(f"{width}x{height}")
+        self._window.update_idletasks()
+        user32.SetWindowPos(self._hwnd, wintypes.HWND(HWND_TOPMOST),
+                            int(left), int(top), 0, 0,
+                            SWP_NOSIZE | SWP_NOACTIVATE)
+        self._geometry = (int(left), int(top), int(width), int(height))
 
     @staticmethod
     def _make_click_through(win: tk.Toplevel) -> None:
@@ -204,6 +228,7 @@ class Overlay:
         self._shown = False
         self._ready = False
         self._geometry = None
+        self._hwnd = None
 
     # -- drawing -----------------------------------------------------------
 
@@ -213,8 +238,7 @@ class Overlay:
             return
         try:
             self._canvas.delete("all")
-            self._window.geometry(f"1x1+{PARKED[0]}+{PARKED[1]}")
-            self._geometry = (PARKED[0], PARKED[1], 1, 1)
+            self._put(PARKED[0], PARKED[1], 1, 1)
         except tk.TclError:
             self.destroy()
         self._shown = False
@@ -243,8 +267,7 @@ class Overlay:
         area = self._area(trimmed, box)
         left, top, width, height = area
         if area != self._geometry:
-            self._window.geometry(f"{width}x{height}+{left}+{top}")
-            self._geometry = area
+            self._put(left, top, width, height)
         canvas = self._canvas
         canvas.delete("all")
         canvas.configure(width=width, height=height)
