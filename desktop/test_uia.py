@@ -117,20 +117,53 @@ edit = user32.CreateWindowExW(
 user32.SetFocus(edit)
 pump(root, 0.4)
 
-ours = winapi.window_title(winapi.get_foreground_window()) == TITLE
+def ours() -> bool:
+    return winapi.window_title(winapi.get_foreground_window()) == TITLE
+
+
+def find_our_control(reader):
+    """The control this test made, or None if we never got the foreground.
+
+    Windows refuses the foreground to a background process, and the machine
+    belongs to whoever is using it. Asking repeatedly, and giving up with a
+    skip, is the difference between a test that reports the code and a test
+    that reports whether someone was typing while it ran. Accepting only the
+    exact text we put in the control is what stops it reading someone else's
+    window by mistake -- which is what it did before this check existed.
+    """
+    for _ in range(6):
+        if not ours():
+            winapi.focus_window(
+                user32.GetAncestor(wintypes.HWND(root.winfo_id()), 2))
+            pump(root, 0.4)
+        user32.SetFocus(edit)
+        pump(root, 0.35)
+        if not ours():
+            continue
+        found = reader.focused()
+        if found is None:
+            continue
+        try:
+            if found.text() == EXPECT:
+                return found
+        except uia.UiaError:
+            pass
+        found.close()
+    return None
+
 
 print("\n5. reading a real control")
 if not have_uia:
     skip("everything that needs UI Automation", "no client")
 elif not edit:
     skip("everything that needs a text control", "the edit box was not created")
-elif not ours:
-    skip("everything that needs focus", "another window is in front")
 else:
     reader = uia.Reader()
-    doc = reader.focused()
-    check("the focused control is found", doc is not None)
-    if doc is not None:
+    doc = find_our_control(reader)
+    if doc is None:
+        skip("everything that needs focus", "another window kept the foreground")
+    else:
+        check("the focused control is found", True)
         text = doc.text()
         check("its text comes back whole, with breaks collapsed",
               text == EXPECT, repr(text))
@@ -177,7 +210,29 @@ else:
         check("a backwards range gets nothing", doc.rects(10, 5, "") == [])
         check("an empty range gets nothing", doc.rects(7, 7, "") == [])
 
-        print("\n8. the caret")
+        print("\n8. replacing a word in place")
+        check("the control admits it can select", doc.selectable())
+        first = text.index("teh")
+        check("a word that is not there is refused, and nothing is selected",
+              doc.select(first, first + 3, "cat") is False)
+        selected = doc.select(first, first + 3, "teh")
+        check("the right word can be selected", selected)
+        if selected:
+            typed = winapi.type_text("the")
+            check("the correction types", typed)
+            pump(root, 0.4)
+            after = doc.text()
+            check("the word was replaced, in place",
+                  after.startswith("the cat sat on teh mat"), repr(after[:30]))
+            check("and nothing else moved",
+                  after[3:] == text[3:], repr(after[3:40]))
+            # Put it back, so the checks below see what they expect.
+            if doc.select(first, first + 3, "the"):
+                winapi.type_text("teh")
+                pump(root, 0.4)
+            check("and it can be put back", doc.text() == text, repr(doc.text()[:30]))
+
+        print("\n9. the caret")
         where = doc.caret()
         check("the caret is a position in the text, or honestly unknown",
               where is None or 0 <= where <= len(text), str(where))

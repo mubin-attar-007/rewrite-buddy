@@ -429,6 +429,46 @@ class TextDocument:
             return 0
         return bisect.bisect_left(self._breaks, offset)
 
+    def selectable(self) -> bool:
+        """Can this control be made to select text at all?
+
+        A provider that answers "none" cannot be fixed in place, and offering
+        a correction that silently does nothing is worse than not offering it.
+        """
+        out = ctypes.c_long()
+        hr = _call(self._pattern, 8, ctypes.byref(out),
+                   argtypes=(ctypes.POINTER(ctypes.c_long),))
+        return hr == 0 and out.value != 0
+
+    def select(self, start: int, end: int, expect: str) -> bool:
+        """Select [start, end), but only if it still reads as `expect`.
+
+        This is the step before a correction is typed, and it is the last
+        chance to notice that the text moved under us. If the characters are
+        not the ones that were checked, nothing is selected and nothing is
+        typed -- better a fix that does not happen than a fix in the wrong
+        place.
+        """
+        if end <= start or not expect:
+            return False
+        costs = (1, 2) if self._break_cost is None else (self._break_cost,)
+        for cost in costs:
+            rng = self._range_for(start, end, cost)
+            if rng is None:
+                continue
+            try:
+                try:
+                    got = normalise_newlines(_range_text(rng, MAX_TEXT))
+                except (UiaError, OSError):
+                    continue
+                if got != expect:
+                    continue
+                self._break_cost = cost
+                return _call(rng, 16) == 0
+            finally:
+                _release(rng)
+        return False
+
     def caret(self) -> int | None:
         """Character offset of the caret, or None if the app will not say.
 

@@ -34,6 +34,7 @@ CF_UNICODETEXT = 13
 GMEM_MOVEABLE = 0x0002
 
 KEYEVENTF_KEYUP = 0x0002
+KEYEVENTF_UNICODE = 0x0004
 INPUT_KEYBOARD = 1
 
 MODIFIER_NAMES = {
@@ -317,6 +318,47 @@ def _send(events: list[INPUT]) -> int:
         return 0
     arr = (INPUT * len(events))(*events)
     return user32.SendInput(len(events), arr, ctypes.sizeof(INPUT))
+
+
+def _unicode_event(unit: int, up: bool) -> INPUT:
+    """One UTF-16 code unit, sent as a character rather than as a key.
+
+    KEYEVENTF_UNICODE bypasses the keyboard layout entirely, so this types the
+    same text whatever layout the user has -- which matters, because a fix we
+    type has to be the fix we offered.
+    """
+    item = INPUT()
+    item.type = INPUT_KEYBOARD
+    item.ki = KEYBDINPUT(0, unit, KEYEVENTF_UNICODE | (KEYEVENTF_KEYUP if up else 0), 0, 0)
+    return item
+
+
+def type_text(text: str) -> bool:
+    """Type `text` into whatever has focus. False means Windows refused.
+
+    Used to replace a selection with a correction. Characters outside the
+    basic plane are two UTF-16 code units and are sent as two events, which is
+    what Windows expects -- an emoji sent as one lands as a question mark.
+
+    This types into the FOREGROUND window. Every caller has to have checked
+    which window that is first; nothing here can tell.
+    """
+    if not text:
+        return True
+    units = text.encode("utf-16-le")
+    events = []
+    for i in range(0, len(units), 2):
+        unit = units[i] | (units[i + 1] << 8)
+        events.append(_unicode_event(unit, up=False))
+        events.append(_unicode_event(unit, up=True))
+    # In chunks: a very long string in one call is more likely to come back
+    # short, and a short count part-way through is impossible to undo.
+    for start in range(0, len(events), 200):
+        batch = events[start:start + 200]
+        if _send(batch) != len(batch):
+            return False
+        time.sleep(0.004)
+    return True
 
 
 def release_modifiers() -> None:
