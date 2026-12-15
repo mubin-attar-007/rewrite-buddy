@@ -107,8 +107,9 @@ green for bland, purple for the wrong register.
 
 It reads the focused control through the Windows accessibility API, checks the
 text **in this process** with the extension's own checker, and draws on a
-see-through window that clicks pass straight through. Nothing is sent anywhere,
-and password boxes are never read.
+see-through window that clicks pass straight through. Spelling, punctuation and
+style never leave the machine — grammar does, and has its own switch; see below.
+Password boxes and read-only text are never read.
 
 To change something, point at it. A card opens under the underlined word with up
 to three corrections, **Ignore** and **Add to dictionary**; clicking one types it

@@ -128,13 +128,25 @@
     <section>
       <h2>Writing checks</h2>
       <p class="note">
-        These run on your machine. No text leaves the browser, nothing is sent to an API,
-        and they work offline. Only the hotkey rewrite uses the model provider above.
+        Spelling, punctuation and style run on your machine &mdash; offline, with nothing
+        sent anywhere. Grammar needs the sentence read, so that one check sends the
+        paragraph you are editing to the model provider above. It has its own switch
+        below, and turning it off leaves everything else working.
       </p>
       <label class="check">
         <input id="live-check" type="checkbox" />
         <span>Underline mistakes as I type</span>
       </label>
+      <label class="check">
+        <input id="live-grammar" type="checkbox" />
+        <span>Check grammar with the model as well</span>
+      </label>
+      <p class="note">
+        The word list cannot see a wrong verb, a missing article or a missing comma.
+        With this on, a second or so after you stop typing the paragraph goes to your
+        provider and whatever it corrects is underlined too. It uses your API key, so
+        it costs what your provider charges; with it off, nothing you type is sent.
+      </p>
       <label class="row">
         <span class="lab">Dialect</span>
         <select id="dialect">

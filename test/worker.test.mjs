@@ -267,5 +267,87 @@ STORE.settings = { provider: 'gemini', gemini: { apiKey: 'AIzaTESTKEYTESTKEYTEST
     JSON.stringify(port.posted));
 }
 
+console.log('\n== the whole answer at once, for grammar checking ==');
+{
+  /* The rewrite panel streams because somebody is watching it arrive. A
+     grammar check is not shown until it is complete, so the content script
+     asks for the lot in one message. Everything about what to ask lives in
+     aiedits.js; everything about how to reach the provider lives here. */
+  const seen = [];
+  const recordingFetch = (chunks, { status = 200 } = {}) => {
+    globalThis.fetch = async (url, init) => {
+      seen.push({ url: String(url), body: init?.body ? String(init.body) : '' });
+      return {
+        ok: status === 200, status,
+        headers: { get: () => 'text/event-stream' },
+        text: async () => 'error body',
+        body: new ReadableStream({
+          start(c) {
+            const enc = new TextEncoder();
+            for (const l of chunks) c.enqueue(enc.encode(l));
+            c.close();
+          },
+        }),
+      };
+    };
+  };
+  const part = (t) => `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: t }] } }] })}\n\n`;
+
+  STORE.settings = { provider: 'gemini', gemini: { apiKey: 'AIzaTESTKEYTESTKEYTESTKEY', model: 'gemini-2.5-flash' } };
+  {
+    recordingFetch([part('She has gone '), part('to the shops.')]);
+    const held = L.message[0](
+      { type: 'rewrite-buddy:complete', system: 'You are a proofreader.', user: 'fix <<<TEXT\nShe have gone to the shops.\nTEXT>>>' },
+      {}, () => {});
+    check('it holds the channel open, because the answer takes a moment',
+      held === true);
+
+    const r = await ask({ type: 'rewrite-buddy:complete',
+      system: 'You are a proofreader.',
+      user: 'fix <<<TEXT\nShe have gone to the shops.\nTEXT>>>' });
+    check('it answers with the whole corrected text, joined',
+      r?.ok === true && r.text === 'She has gone to the shops.', JSON.stringify(r));
+    check('the prompt the content script built is what reached the provider',
+      seen.at(-1)?.body.includes('She have gone to the shops.'),
+      (seen.at(-1)?.body || '').slice(0, 120));
+    check('and so did the system line',
+      seen.at(-1)?.body.includes('proofreader'));
+    check('the answer carries no key back into the page',
+      !JSON.stringify(r).includes('AIza'), JSON.stringify(r).slice(0, 80));
+  }
+  {
+    // A model that will not stop talking must not fill the tab's memory.
+    recordingFetch(Array.from({ length: 40 }, () => part('x'.repeat(500))));
+    const r = await ask({ type: 'rewrite-buddy:complete', system: 's', user: 'u' });
+    check('a runaway answer is cut off rather than kept',
+      r?.ok === true && r.text.length <= 12500, String(r?.text?.length));
+  }
+  {
+    STORE.settings = { provider: 'gemini', gemini: { apiKey: '' } };
+    const r = await ask({ type: 'rewrite-buddy:complete', system: 's', user: 'u' });
+    check('a missing key is reported as a failure, not an empty correction',
+      r?.ok === false && /key/i.test(r.error || ''), JSON.stringify(r));
+  }
+  {
+    STORE.settings = { provider: 'nonesuch' };
+    const r = await ask({ type: 'rewrite-buddy:complete', system: 's', user: 'u' });
+    check('so is a provider that cannot run here',
+      r?.ok === false && /nonesuch/.test(r.error || ''), JSON.stringify(r));
+  }
+  {
+    STORE.settings = { provider: 'gemini', gemini: { apiKey: 'AIzaTESTKEYTESTKEYTESTKEY' } };
+    recordingFetch([], { status: 429 });
+    const r = await ask({ type: 'rewrite-buddy:complete', system: 's', user: 'u' });
+    check('a rate limit comes back as a failure the page can recognise',
+      r?.ok === false && /429/.test(r.error || ''), JSON.stringify(r));
+  }
+  {
+    globalThis.fetch = async () => { throw new Error('network down'); };
+    const r = await ask({ type: 'rewrite-buddy:complete', system: 's', user: 'u' });
+    check('and a dead network does not leave the page waiting forever',
+      r?.ok === false && /network down/.test(r.error || ''), JSON.stringify(r));
+  }
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

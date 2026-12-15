@@ -70,6 +70,37 @@
   let issues = [];
   let ignored = new Set();  // "rule:text" the user dismissed, persisted
   let checkOptions = {};    // dialect, dictionary, rule switches
+
+  /* ------------------------- grammar, by the model ------------------------- */
+  /* The on-device checker is a word list and a handful of rules. Measured on
+   * the BEA-2019 benchmark it finds 88% of misspellings and a few per cent of
+   * the mistakes in punctuation, verbs, articles and prepositions -- together
+   * more than half of what a proofreader marks. Those need the sentence read,
+   * so when the typing stops the paragraph goes to the configured model and
+   * what it changes becomes more underlines. aiedits.js does the diff, and it
+   * is the same file the desktop app runs, so both ask the same question and
+   * read the answer the same way. */
+  const GRAMMAR_SETTLE = 1100;     // the typing has actually stopped
+  const GRAMMAR_MIN_GAP = 2500;    // a free key is small; do not spend it fast
+  const GRAMMAR_MAX_GAP = 45000;   // where backing off stops
+  const GRAMMAR_CACHE = 40;
+  const GRAMMAR_MIN_CHARS = 12;
+  const GRAMMAR_SYSTEM =
+    'You are a careful proofreader. You reply with corrected text and nothing else.';
+  /* The settle and the gap are copied into variables because the test suite
+     drives this with real timers: 1.1 seconds of waiting in front of every
+     assertion would make that suite minutes long. Nothing in the extension
+     itself changes them. */
+  let grammarSettle = GRAMMAR_SETTLE;
+  let grammarMinGap = GRAMMAR_MIN_GAP;
+  let grammarOn = true;
+  let grammarOff = false;          // a rejected key will not fix itself
+  let grammarTimer = 0;
+  let grammarPending = '';
+  let grammarGap = GRAMMAR_MIN_GAP;
+  let grammarAt = 0;
+  const grammarCache = new Map();
+  const grammarFailed = new Set();  // texts a request already failed on once
   let goals = null;
   let toneOn = true;
   let toneResult = null;
@@ -129,6 +160,7 @@
     goals = s.goals || null;
     const g = goalsApi() ? goalsApi().resolve(goals, { disabledRules: s.disabledRules || [] }) : null;
     toneOn = s.toneDetection !== false;
+    grammarOn = s.liveGrammar !== false;
 
     checkOptions = {
       dialect: s.dialect || 'us',
@@ -324,6 +356,8 @@
 
     const before = issues.length;
     issues = engine.check(model.text, checkOptions).filter((i) => !ignored.has(keyOf(i)));
+    issues = withGrammar(issues, grammarCache.get(model.text));
+    askGrammar(model.text);
     /* Tone reads the same text the checker just read, on the same tick, so the
      * badge can never show a tone for one version of the field and a count for
      * another. It is pure arithmetic over word lists -- no network, no model. */
@@ -337,6 +371,101 @@
         ? `${issues.length} writing suggestion${issues.length === 1 ? '' : 's'}. ` +
           'Press Control period to review.'
         : 'No writing suggestions.');
+    }
+  }
+
+  function aiEdits() {
+    return window.__rbAiEdits || null;
+  }
+
+  /** The model's issues, behind the local ones.
+   *
+   *  Local first: it is instant, needs no network, and offers three spellings
+   *  where the model offers one. The model fills the gaps it cannot reach.
+   *  Where both land on the same words the local rule keeps them -- unless the
+   *  model is correcting a longer stretch than the rule spotted, which is the
+   *  whole reason the model is here.
+   */
+  function withGrammar(local, extra) {
+    if (!extra || !extra.length) return local;
+    const out = local.slice();
+    for (const m of extra) {
+      if (ignored.has(keyOf(m))) continue;
+      const clash = out.filter((o) => m.start < o.end && o.start < m.end);
+      if (!clash.length) { out.push(m); continue; }
+      const wider = clash.every((o) => m.start <= o.start && o.end <= m.end)
+        && (m.end - m.start) > Math.max(...clash.map((o) => o.end - o.start));
+      if (!wider) continue;
+      for (const o of clash) out.splice(out.indexOf(o), 1);
+      out.push(m);
+    }
+    return out.sort((a, b) => a.start - b.start);
+  }
+
+  function askGrammar(text) {
+    const api = aiEdits();
+    if (!grammarOn || grammarOff || !api) return;
+    if (!text || text.length < GRAMMAR_MIN_CHARS || text.length > api.MAX_TEXT) return;
+    if (grammarCache.has(text) || grammarPending === text) return;
+    clearTimeout(grammarTimer);
+    grammarTimer = setTimeout(() => runGrammar(text), grammarSettle);
+  }
+
+  async function runGrammar(text) {
+    grammarTimer = 0;
+    const api = aiEdits();
+    // grammarOn can have been switched off in settings while this waited.
+    if (!api || !grammarOn || grammarOff || grammarCache.has(text)) return;
+    // Nothing is watching any more; the answer would have nowhere to go.
+    if (!attached) return;
+    // One request at a time, and never two closer together than the gap.
+    const wait = grammarGap - (Date.now() - grammarAt);
+    if (grammarPending || wait > 0) {
+      grammarTimer = setTimeout(() => runGrammar(text), Math.max(wait, 20));
+      return;
+    }
+    grammarPending = text;
+    grammarAt = Date.now();
+    try {
+      const reply = await chrome.runtime.sendMessage({
+        type: 'rewrite-buddy:complete',
+        system: GRAMMAR_SYSTEM,
+        user: api.prompt(text, { dialect: checkOptions.dialect }),
+      });
+      if (!reply || !reply.ok) throw new Error((reply && reply.error) || 'no answer');
+      const corrected = api.cleanReply(reply.text, text);
+      rememberGrammar(text, corrected && corrected !== text
+        ? api.editsFrom(text, corrected) : []);
+      grammarGap = Math.max(grammarMinGap, grammarGap * 0.7);
+      // The field may have moved on while we waited; only redraw if it has not.
+      if (attached && model && model.text === text) runCheck();
+    } catch (err) {
+      const why = String((err && err.message) || err);
+      if (/429|rate|quota|exhaust/i.test(why)) {
+        grammarGap = Math.min(grammarGap * 2, GRAMMAR_MAX_GAP);
+      } else if (/key|provider|model|cannot run/i.test(why)) {
+        // Nothing here fixes itself by being retried on every keystroke.
+        grammarOff = true;
+      } else if (grammarFailed.has(text)) {
+        /* Twice is enough. Caching nothing for this text stops the retry,
+           and the next keystroke makes a new text that gets its own try, so
+           a blip costs one paragraph rather than the rest of the session. */
+        rememberGrammar(text, []);
+      } else {
+        grammarFailed.add(text);
+        if (grammarFailed.size > GRAMMAR_CACHE) {
+          grammarFailed.delete(grammarFailed.values().next().value);
+        }
+      }
+    } finally {
+      grammarPending = '';
+    }
+  }
+
+  function rememberGrammar(text, found) {
+    grammarCache.set(text, found);
+    while (grammarCache.size > GRAMMAR_CACHE) {
+      grammarCache.delete(grammarCache.keys().next().value);
     }
   }
 
@@ -886,6 +1015,8 @@
     issues = [];
     clearTimeout(checkTimer);
     checkTimer = 0;
+    clearTimeout(grammarTimer);
+    grammarTimer = 0;
     closeCard();
     overlay()?.clear();
     badge()?.hide();
@@ -1060,6 +1191,15 @@
     cycleIssue, caretOffset, openCard, closeCard, announce, revealIssue,
     persistIgnored, addToDictionary,
     _options: () => checkOptions,
+    _issues: () => issues.map((i) => ({ ...i })),
+    _grammar: () => ({
+      on: grammarOn, off: grammarOff, cached: grammarCache.size,
+      pending: grammarPending, gap: grammarGap,
+    }),
+    _withGrammar: withGrammar,
+    _grammarTiming: (settle, gap) => {
+      grammarSettle = settle; grammarMinGap = gap; grammarGap = gap;
+    },
     _ignored: () => [...ignored],
     _state: () => ({
       enabled,

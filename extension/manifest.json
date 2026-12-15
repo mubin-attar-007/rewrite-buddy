@@ -29,6 +29,7 @@
         "content/rules.js",
         "content/phrases.js",
         "content/checker.js",
+        "content/aiedits.js",
         "content/metrics.js",
         "content/tone.js",
         "content/goals.js",

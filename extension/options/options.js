@@ -23,6 +23,7 @@ const el = {
   shortcuts: $('shortcuts'),
   hk: $('hk'),
   liveCheck: $('live-check'),
+  liveGrammar: $('live-grammar'),
   dialect: $('dialect'),
   styleSuggestions: $('style-suggestions'),
   ruleSwitches: $('rule-switches'),
@@ -135,6 +136,7 @@ el.autoReplace.checked = settings.autoReplace;
 buildRuleSwitches();
 buildGoalFields();
 el.liveCheck.checked = settings.liveCheck !== false;
+el.liveGrammar.checked = settings.liveGrammar !== false;
 el.toneDetection.checked = settings.toneDetection !== false;
 el.dialect.value = settings.dialect || 'us';
 el.styleSuggestions.checked = settings.styleSuggestions !== false;
@@ -157,6 +159,8 @@ function syncStyleRows() {
     box.parentElement.style.opacity = box.disabled ? '.45' : '';
   }
   el.dialect.disabled = !el.liveCheck.checked;
+  // Grammar is a kind of underline: with the underlines off it has nothing to do.
+  el.liveGrammar.disabled = !el.liveCheck.checked;
   el.styleSuggestions.disabled = !el.liveCheck.checked;
 }
 el.styleSuggestions.addEventListener('change', syncStyleRows);
@@ -284,6 +288,7 @@ function collect() {
     customInstruction: el.customInstruction.value.trim(),
     autoReplace: el.autoReplace.checked,
     liveCheck: el.liveCheck.checked,
+    liveGrammar: el.liveGrammar.checked,
     dialect: el.dialect.value,
     styleSuggestions: el.styleSuggestions.checked,
     disabledRules: ruleBoxes().filter((b) => !b.checked).map((b) => b.dataset.rule),

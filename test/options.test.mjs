@@ -91,11 +91,14 @@ check('every rule is on by default', ruleBoxes().every((b) => b.checked));
 check('the dictionary starts empty', $('dictionary').value === '');
 check('the per-site list starts empty', $('disabled-sites').value === '');
 check('DEFAULTS agrees that live checking is on', DEFAULTS.liveCheck === true);
+check('grammar by the model is on by default', $('live-grammar').checked === true);
+check('DEFAULTS agrees about that too', DEFAULTS.liveGrammar === true);
 check('DEFAULTS ships no disabled rules', DEFAULTS.disabledRules.length === 0);
 
 console.log('\n== saving round-trips every field ==');
 {
   $('live-check').checked = true;
+  $('live-grammar').checked = false;     // the one field saved as false
   $('dialect').value = 'gb';
   $('style-suggestions').checked = true;
   for (const b of ruleBoxes()) b.checked = b.dataset.rule !== 'filler' && b.dataset.rule !== 'passive';
@@ -119,6 +122,7 @@ console.log('\n== saving round-trips every field ==');
     JSON.stringify(s.liveDisabledSites));
   check('a plain hostname is kept', s.liveDisabledSites.includes('mail.google.com'));
   check('live checking saved', s.liveCheck === true);
+  check('and turning the model off is saved, not dropped', s.liveGrammar === false);
   check('style suggestions saved', s.styleSuggestions === true);
 }
 

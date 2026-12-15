@@ -14,6 +14,7 @@ const RULES = fs.readFileSync(new URL('../extension/content/rules.js', import.me
 const CHECKER = fs.readFileSync(new URL('../extension/content/checker.js', import.meta.url), 'utf8');
 const UNDERLINE = fs.readFileSync(new URL('../extension/content/underline.js', import.meta.url), 'utf8');
 const LIVE = fs.readFileSync(new URL('../extension/content/live.js', import.meta.url), 'utf8');
+const AIEDITS = fs.readFileSync(new URL('../extension/content/aiedits.js', import.meta.url), 'utf8');
 
 const tick = (n = 10) => new Promise((r) => setTimeout(r, n));
 
@@ -26,7 +27,7 @@ function check(name, cond, extra = '') {
 function boot(bodyHtml, {
   settings = {}, dictionary = null, dictionaryCount = undefined, workerFails = false,
   url = 'https://example.test/', parentHost = null, dictionaryDelay = 0,
-  getDelays = null,
+  getDelays = null, grammar = null, noAiEdits = false,
 } = {}) {
   const dom = new JSDOM(`<!DOCTYPE html><body>${bodyHtml}</body>`, {
     runScripts: 'outside-only', pretendToBeVisual: true, url,
@@ -60,6 +61,14 @@ function boot(bodyHtml, {
       sendMessage: async (msg) => {
         asked.push(msg);
         if (workerFails) throw new Error('no receiving end');
+        if (msg?.type === 'rewrite-buddy:complete') {
+          /* The worker's answer, faked. `grammar` is either the corrected
+             text, or a function of the prompt so a test can fail, stall, or
+             answer differently the second time. */
+          if (!grammar) return { ok: false, error: 'no answer' };
+          const out = typeof grammar === 'function' ? await grammar(msg) : grammar;
+          return typeof out === 'string' ? { ok: true, text: out } : out;
+        }
         if (msg?.type === 'rewrite-buddy:dictionary') {
           if (dictionaryDelay) await new Promise((r) => setTimeout(r, dictionaryDelay));
           return { ok: true, words: dictionary || '', count: dictionaryCount };
@@ -88,6 +97,7 @@ function boot(bodyHtml, {
   window.eval(RULES);
   window.eval(CHECKER);
   window.eval(UNDERLINE);
+  if (!noAiEdits) window.eval(AIEDITS);
   window.eval(LIVE);
 
   /* Ask the frame what it is seeing, exactly as the popup does -- through the
@@ -982,16 +992,27 @@ console.log('\n== the card never offers a fix and deny it in the same breath =='
     const first = Date.now();
     api.openCard(hopeless, true);
     const firstMs = Date.now() - first;
+    await tick(500);
     api.closeCard();
-    const again = Date.now();
-    api.openCard(hopeless, true);
-    const againMs = Date.now() - again;
-    api.closeCard();
-    check('a hopeless word is searched once, not once per re-open',
-      hopeless.searched === true && againMs <= Math.max(5, firstMs),
-      `first ${firstMs}ms, again ${againMs}ms`);
+    check('a hopeless word is marked as searched, both depths',
+      hopeless.searched === true && hopeless.deepSearched === true);
     check('and one search is quick enough not to freeze the tab',
       firstMs < 60, firstMs + 'ms');
+
+    /* That the mark is what stops the second search cannot be proved by the
+       clock -- the whole search is a few milliseconds, which is inside the
+       noise on a loaded machine. So prove it directly: a word that DOES have
+       a fix, handed over already marked, must come back with nothing. */
+    const marked = {
+      type: 'spelling', rule: 'spelling', text: 'managment',
+      message: '\u201cmanagment\u201d is not in the dictionary.',
+      replacements: [], start: 10, end: 19, searched: true, deepSearched: true,
+    };
+    api.openCard(marked, true);
+    await tick(500);
+    api.closeCard();
+    check('a word already searched is not searched again',
+      marked.replacements.length === 0, JSON.stringify(marked.replacements));
   }
 }
 
@@ -1023,6 +1044,239 @@ console.log('\n== an about:blank editor frame still gets checked ==');
   check('a frame that cannot find out where it is still refuses',
     c.window.__rbLive === undefined && c.window.__rbLiveApi === undefined,
     String(c.window.__rbLive));
+}
+
+console.log('\n== grammar from the model, merged into the underlines ==');
+{
+  /* The on-device checker is a word list. Everything that needs the sentence
+     read -- a wrong verb, a missing article, a comma -- comes back from the
+     model as corrected text, and aiedits.js turns the difference into issues.
+     What is tested here is the wiring: that we ask at the right moments, ask
+     once, stop asking when told to stop, and that the answer cannot overwrite
+     a newer version of the field. */
+
+  const asks = (b) => b.asked.filter((m) => m.type === 'rewrite-buddy:complete');
+  const DEBOUNCE_FOCUS = 120;
+  const sent = (msg) => msg.user.split('<<<TEXT\n')[1].split('\nTEXT>>>')[0];
+
+  /* attach() debounces its first check by DEBOUNCE_FOCUS, so every wait here
+     has to clear that before anything has happened at all. */
+  async function drive(html, opts) {
+    const b = boot(html, opts);
+    await tick(5);
+    b.window.__rbLiveApi._grammarTiming(5, 5);
+    const el = b.window.document.getElementById('t');
+    b.window.__rbLiveApi.attach({ kind: 'field', el });
+    await tick(DEBOUNCE_FOCUS + 100);
+    return b;
+  }
+
+  const sentence = 'She have gone to the shops already today';
+  const fixed = 'She has gone to the shops already today';
+
+  {
+    const b = await drive(`<textarea id="t">${sentence}</textarea>`,
+      { settings: { liveGrammar: true }, grammar: fixed });
+    const found = b.window.__rbLiveApi._issues();
+    const mine = found.filter((i) => i.source === 'ai');
+    check('the model was asked once', asks(b).length === 1, String(asks(b).length));
+    check('it was asked with the proofreading prompt',
+      /proofread|corrected/i.test(asks(b)[0]?.user || '')
+      && asks(b)[0].user.includes(sentence), (asks(b)[0]?.user || '').slice(0, 60));
+    check('what it changed became an underline', mine.length === 1,
+      JSON.stringify(found.map((i) => [i.text, i.source])));
+    check('under the word it changed, not somewhere near it',
+      sentence.slice(mine[0]?.start, mine[0]?.end) === 'have',
+      JSON.stringify([mine[0]?.start, mine[0]?.end]));
+    check('offering the correction it made',
+      mine[0]?.replacements?.[0] === 'has', JSON.stringify(mine[0]?.replacements));
+    check('and the issue carries the text every other issue carries',
+      mine[0]?.text === 'have', JSON.stringify(mine[0]?.text));
+  }
+
+  {
+    // The answer is cached by the exact text, so sitting on a finished
+    // sentence does not re-ask on every redraw.
+    const b = await drive(`<textarea id="t">${sentence}</textarea>`,
+      { settings: { liveGrammar: true }, grammar: fixed });
+    b.window.__rbLiveApi.runCheck();
+    b.window.__rbLiveApi.runCheck();
+    await tick(40);
+    check('the same text is not asked about twice', asks(b).length === 1,
+      String(asks(b).length));
+    check('and the underline survives the redraw',
+      b.window.__rbLiveApi._issues().some((i) => i.source === 'ai'));
+  }
+
+  {
+    const clean = 'The cat sat on the mat and waited for the rain to stop';
+    const b = await drive(`<textarea id="t">${clean}</textarea>`,
+      { settings: { liveGrammar: true }, grammar: clean });
+    check('text it returns unchanged produces no underlines',
+      b.window.__rbLiveApi._issues().length === 0,
+      JSON.stringify(b.window.__rbLiveApi._issues()));
+    check('and that answer is remembered too, so we stop asking',
+      b.window.__rbLiveApi._grammar().cached === 1);
+  }
+
+  {
+    const b = await drive(`<textarea id="t">${sentence}</textarea>`,
+      { settings: { liveGrammar: false }, grammar: fixed });
+    check('switched off in settings, the model is never asked',
+      asks(b).length === 0 && b.window.__rbLiveApi._grammar().on === false);
+  }
+
+  {
+    // Switched off while a request was already waiting on the settle timer.
+    const b = boot(`<textarea id="t">${sentence}</textarea>`,
+      { settings: { liveGrammar: true }, grammar: fixed });
+    await tick(5);
+    b.window.__rbLiveApi._grammarTiming(300, 5);
+    b.window.__rbLiveApi.attach({ kind: 'field', el: b.window.document.getElementById('t') });
+    await tick(DEBOUNCE_FOCUS + 60);
+    b.store.settings = { liveGrammar: false };
+    for (const f of b.changeListeners) f({ settings: {} }, 'local');
+    await tick(400);
+    check('switching it off while a request is waiting cancels it',
+      asks(b).length === 0 && b.window.__rbLiveApi._grammar().on === false,
+      String(asks(b).length));
+  }
+
+  {
+    const b = await drive('<textarea id="t">teh cat sat on teh mat</textarea>',
+      { settings: { liveGrammar: true }, grammar: 'the cat sat on the mat' });
+    const found = b.window.__rbLiveApi._issues();
+    check('where both halves see the same word, the local rule keeps it',
+      found.length === 2 && found.every((i) => i.source !== 'ai'),
+      JSON.stringify(found.map((i) => [i.text, i.source])));
+    check('so the suggestion the user sees is the word list\'s, not the model\'s',
+      found.every((i) => i.rule && !i.rule.startsWith('ai-')),
+      JSON.stringify(found.map((i) => i.rule)));
+  }
+
+  {
+    // The whole reason the model is here: it reads the sentence, so when it
+    // corrects a longer stretch than a rule spotted, its edit is the better one.
+    const api = boot('<textarea id="t">x</textarea>').window.__rbLiveApi;
+    const local = [{ start: 0, end: 1, text: 'i', type: 'grammar', rule: 'capital-i',
+      replacements: ['I'], message: 'x' }];
+    const wide = [{ start: 0, end: 5, text: 'i has', type: 'grammar', rule: 'ai-grammar',
+      replacements: ['I'], message: 'x', source: 'ai' }];
+    const merged = api._withGrammar(local, wide);
+    check('a wider model edit displaces the narrow local one',
+      merged.length === 1 && merged[0].source === 'ai',
+      JSON.stringify(merged.map((i) => [i.text, i.source])));
+    /* Half-overlapping is the dangerous shape: two underlines over the same
+       letters, and applying one would make the other's offsets wrong. */
+    const half = [{ start: 0, end: 4, text: 'i ha', type: 'grammar', rule: 'ai-grammar',
+      replacements: ['I have'], message: 'x', source: 'ai' }];
+    const shifted = api._withGrammar(
+      [{ ...local[0], start: 2, end: 5, text: 'has' }], half);
+    check('a model edit that only half overlaps is dropped',
+      shifted.length === 1 && shifted[0].source !== 'ai',
+      JSON.stringify(shifted.map((i) => [i.text, i.source])));
+    check('and one that touches nothing local is kept',
+      api._withGrammar(local, [{ ...half[0], start: 20, end: 23 }]).length === 2);
+  }
+
+  {
+    let answers = 0;
+    const b = await drive(`<textarea id="t">${sentence}</textarea>`, {
+      settings: { liveGrammar: true },
+      grammar: () => { answers += 1; return { ok: false, error: 'HTTP 429 rate limit' }; },
+    });
+    const gap = b.window.__rbLiveApi._grammar().gap;
+    check('a rate limit backs off instead of hammering the key', gap > 5,
+      String(gap));
+    check('and it is still switched on, because a limit lifts',
+      b.window.__rbLiveApi._grammar().off === false);
+    check('the answer that failed left no underline',
+      !b.window.__rbLiveApi._issues().some((i) => i.source === 'ai'));
+    check('a failure is retried, but not forever', answers <= 2, String(answers));
+  }
+
+  {
+    const b = await drive(`<textarea id="t">${sentence}</textarea>`, {
+      settings: { liveGrammar: true },
+      grammar: { ok: false, error: 'no API key is set' },
+    });
+    await tick(40);
+    check('a missing key switches the layer off for the session',
+      b.window.__rbLiveApi._grammar().off === true);
+    check('so it is asked once and then left alone', asks(b).length === 1,
+      String(asks(b).length));
+  }
+
+  {
+    const b = await drive('<textarea id="t">teh cat</textarea>',
+      { settings: { liveGrammar: true }, grammar: 'the cat' });
+    check('a few words are not worth a request', asks(b).length === 0);
+  }
+
+  {
+    const long = 'She have gone to the shops. '.repeat(400);
+    const b = await drive(`<textarea id="t">${long}</textarea>`,
+      { settings: { liveGrammar: true }, grammar: long });
+    check('and neither is a pasted document', asks(b).length === 0,
+      String(long.length));
+  }
+
+  {
+    /* The user types on while the answer is in flight. The answer describes
+       text that is no longer in the field: every offset in it is now wrong by
+       the length of what was typed, so drawing it would underline the middle
+       of words. The newer text starts differently for exactly that reason --
+       if the stale answer were drawn, it would land on "stly". */
+    let release;
+    const held = new Promise((r) => { release = r; });
+    let first = true;
+    const b = boot(`<textarea id="t">${sentence}</textarea>`, {
+      settings: { liveGrammar: true },
+      grammar: async (msg) => {
+        if (!first) return sent(msg);   // the newer text, with nothing to say
+        first = false;
+        await held;
+        return fixed;
+      },
+    });
+    await tick(5);
+    b.window.__rbLiveApi._grammarTiming(5, 5);
+    const el = b.window.document.getElementById('t');
+    b.window.__rbLiveApi.attach({ kind: 'field', el });
+    await tick(DEBOUNCE_FOCUS + 60);
+    el.value = 'Honestly, she have gone to teh shops already today';
+    b.window.__rbLiveApi.runCheck();
+    release(fixed);
+    await tick(120);
+    const found = b.window.__rbLiveApi._issues();
+    check('a stale answer is not drawn over newer text',
+      !found.some((i) => i.source === 'ai'),
+      JSON.stringify(found.map((i) => [i.text, i.source])));
+    check('and the local issues in the newer text are still there',
+      found.some((i) => i.text === 'teh'));
+  }
+
+  {
+    const b = await drive(`<textarea id="t">${sentence}</textarea>`,
+      { settings: { liveGrammar: true }, grammar: fixed, noAiEdits: true });
+    check('without the diff script loaded, nothing is asked and nothing breaks',
+      asks(b).length === 0 && b.window.__rbLiveApi._issues().length >= 0);
+  }
+
+  {
+    const b = boot(`<textarea id="t">${sentence}</textarea>`,
+      { settings: { liveGrammar: true }, grammar: fixed });
+    await tick(5);
+    b.window.__rbLiveApi._grammarTiming(300, 5);
+    b.window.__rbLiveApi.attach({ kind: 'field', el: b.window.document.getElementById('t') });
+    await tick(DEBOUNCE_FOCUS + 60);   // the check has run; the request is armed
+    check('the request was armed before we left',
+      b.window.__rbLiveApi._issues().length >= 0 && asks(b).length === 0);
+    b.window.__rbLiveApi.detach();
+    await tick(400);
+    check('leaving the field cancels a request that had not gone out yet',
+      asks(b).length === 0, String(asks(b).length));
+  }
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

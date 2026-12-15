@@ -5,8 +5,13 @@ that underlines mistakes as you type, and a language model you call on demand.
 
 | | Runs | Cost | Network |
 |---|---|---|---|
-| **Live underlines** | on your device, as you type | free | none |
+| **Live underlines** — spelling, punctuation, style, tone | on your device, as you type | free | none |
+| **Live underlines** — grammar | a model provider you choose | your API usage | the paragraph you are editing, a second after you stop typing |
 | **Hotkey rewrite** | a model provider you choose | your API usage | only when you press the hotkey |
+
+Grammar is the one part that leaves the machine, because it is the one part a word list
+cannot do — see [Two checkers, not one](#two-checkers-not-one). It has its own switch in
+settings, and turning it off leaves everything else working, offline, exactly as before.
 
 Two pieces, sharing one set of prompts and one set of providers:
 
@@ -25,13 +30,15 @@ extension's panel from ever opening.
 - Spell checking against 275,000 words, entirely on your device — see
   [The word list](#the-word-list).
 - Bring your own model: Google Gemini, OpenRouter, a local Ollama, or Chrome's on-device Gemini Nano.
-- The rule engine never touches the network. Nothing is uploaded until you press the hotkey.
+- The rule engine never touches the network — spelling, punctuation, style and tone are
+  all local. Grammar asks your model provider; that check can be switched off on its own.
 - No telemetry, ever.
 
 > **Live underlining in Windows is off until you switch it on**, from the tray icon:
 > *Underline mistakes as I type*. It reads the text of whatever you are typing in
 > through the Windows accessibility API, checks it in this process, and draws a
-> see-through overlay on top. Nothing is sent anywhere. See
+> see-through overlay on top. Grammar is the exception: with *Check grammar with the
+> model* on, the paragraph goes to your provider a second after you stop typing. See
 > [Live underlining on Windows](#live-underlining-on-windows).
 
 ## Install
@@ -156,6 +163,17 @@ speaking time, and a Flesch readability grade.
 
 Everything above runs locally. It works on a plane.
 
+**Except grammar.** A word list cannot see that a verb is in the wrong tense or that an
+article is missing — reading the sentence is the whole job, and that needs a model. So a
+second or so after you stop typing, the paragraph you are editing goes to the provider you
+configured, and whatever it corrects is underlined alongside the local suggestions. You
+cannot tell which half found what, which is the point.
+
+It is asked once per paragraph, not once per keystroke, and never more than once every two
+and a half seconds; if your key is rate-limited it backs off on its own and the local
+checker carries on. Switch it off with **Check grammar with the model as well** in
+settings, and nothing you type is sent anywhere.
+
 ### Tone
 
 The badge panel says how your writing is likely to come across: **Formal**,
@@ -264,6 +282,10 @@ Settings page → **Writing checks**:
   from spelling: it decides which variant is *suggested* to you, not which ones count as
   English. Canadian correctly keeps American `-ize` with British `-our`.
 - **Style suggestions** — turn the blue, green and purple layers off and keep only mistakes.
+- **Check grammar with the model as well** — the one check that uses the network. On by
+  default, because without it the underlines miss most of what a proofreader marks; off,
+  everything else keeps working and nothing you type is sent anywhere. It uses the provider
+  and key set at the top of the page, so it costs what that provider charges.
 - **Individual checks** — all nineteen checks switch on and off separately, spelling included.
 - **Personal dictionary** — words never to flag.
 - **Turned off on these sites** — per-hostname.
@@ -400,12 +422,20 @@ aicheck.py ───── sends the paragraph to your model and asks for it cor
 aiedits.js ───── works out what changed, and turns that into more underlines
 ```
 
-**Two checkers, not one.** The local one runs every quarter second, offline,
+### Two checkers, not one
+
+The local one runs every quarter second, offline,
 and is what underlines a misspelling the instant you type it. The model is asked
 only once the typing stops, answers on its own thread, and is what finds the
 missing comma, the wrong tense and the missing article. Its suggestions arrive
 as ordinary issues, so the squiggle, the card and the badge cannot tell which
 half found what.
+
+Both halves work this way. The extension sends its request through the service
+worker, because a content script cannot reach a provider; the desktop app sends
+it from a background thread. Both build the prompt and read the answer with the
+same [`aiedits.js`](extension/content/aiedits.js), so a change to how the model
+is asked lands in both at once, and a benchmark run of one measures the other.
 
 Why both, measured rather than guessed — the figures are from the
 [BEA-2019 benchmark](https://www.cl.cam.ac.uk/research/nl/bea2019st/), 4,384
@@ -435,6 +465,25 @@ annotator's sentence exactly. Grammarly's own published system scores 72.4 on
 this benchmark with the official scorer, so this is a large step towards that
 rather than a dead heat. The measuring script lives in the history of this
 work, and re-running it is how the next step gets judged.
+
+**The wording of the prompt was measured, not guessed.** Three versions were run over
+the same benchmark sentences and scored the same way: the one that ships, a stricter one
+with a closed list of what counts as an error and four worked examples, and a thorough
+one that asks the model to read the text twice — once for spelling and punctuation, once
+for grammar. On the 65 sentences all three answered:
+
+| Prompt | Found | Corrected | Precision | F0.5 |
+|---|---|---|---|---|
+| **The one that ships** | 54% | 35% | **59%** | **51.6** |
+| Stricter, with examples | 43% | 28% | 63% | 50.3 |
+| Thorough, two passes | **66%** | 36% | 45% | 42.9 |
+
+Both alternatives lose. Being stricter buys three points of precision for eleven points
+of recall. Being thorough finds a great deal more — and underlines a great deal of
+correct writing to do it, nearly all of it commas it wanted to add. A false underline is
+the most visible way a tool like this can be wrong, so the shipped wording stays. The
+captured answers are kept so the next idea can be scored offline, for free, rather than
+by spending a day's API quota on a hunch.
 
 **It is the same checker.** `jsengine.py` embeds a small JavaScript engine and loads
 `rules.js`, `phrases.js`, `checker.js` and the 275,000-word list straight out of
@@ -507,7 +556,8 @@ you accept ───── execCommand('insertText'), so Ctrl+Z still undoes it
 extension/            <- the folder you load into Chrome
   manifest.json
   background/
-    service-worker.js frame election, context menu, hotkey, streaming port
+    service-worker.js frame election, context menu, hotkey, streaming port,
+                      and the one-shot request the grammar check is answered by
     providers.js      one adapter per provider — add one here and one <option> in options.html
     prompts.js        actions, prompt construction, output cleanup
     settings.js       defaults + storage.local
@@ -516,6 +566,7 @@ extension/            <- the folder you load into Chrome
     rules.js          style, clarity and dialect rules — no network, no state
     phrases.js        phrase corrections: eggcorns, compounds, prepositions, ordinals
     checker.js        spelling and grammar, the word list, and the ignore lists
+    aiedits.js        the model's prompt, and the diff that turns its answer into issues
     metrics.js        Flesch scores, counts, durations, the writing score
     tone.js           how the text is likely to read, from five measured dimensions
     goals.js          what a goal profile does to the local engine
@@ -616,7 +667,7 @@ npm test          # unit tests, then the real-browser pass
 npm run test:unit # jsdom only
 ```
 
-**2,334 checks in total** — 1,471 for the extension in jsdom, 140 in real headless Chrome,
+**2,394 checks in total** — 1,517 for the extension in jsdom, 154 in real headless Chrome,
 680 for the desktop app, 43 for the share-safety scanner. None need a network or an
 API key, and none talk to a model. One further suite is manual and does need a key:
 [the shipped exe through the real hotkey](#the-one-test-that-is-not-automatic).
@@ -626,22 +677,23 @@ API key, and none talk to a model. One further suite is manual and does need a k
 | [test/phrases.test.mjs](test/phrases.test.mjs) | 229 | The phrase corrections. Weighted hard toward **false positives**: correct prose that must not be touched, and the exact phrases left out because they need a parser. |
 | [test/tone.test.mjs](test/tone.test.mjs) | 156 | Tone. That it refuses to guess from too little text, never contradicts itself, and reads the same when the text triples in length. |
 | [test/goals.test.mjs](test/goals.test.mjs) | 127 | Goals. Proves they change what the checker actually reports, and that an explicit user switch always outranks a goal. |
-| [test/live.test.mjs](test/live.test.mjs) | 159 | The offset model, target selection, persistence, applying a fix, and the whole keyboard path — cycling, focus return, the live-region announcements. |
+| [test/live.test.mjs](test/live.test.mjs) | 191 | The offset model, target selection, persistence, applying a fix, and the whole keyboard path — cycling, focus return, the live-region announcements. Also the model's half: that it is asked once per paragraph and not per keystroke, that a local rule beats it on the same word but a wider correction beats the rule, and that an answer which arrives after the user has typed on is thrown away rather than drawn at the wrong offsets. |
 | [test/rules.test.mjs](test/rules.test.mjs) | 87 | Style, clarity, punctuation and all four dialects. Weighted toward **false positives** — most of it asserts we stay quiet. |
 | [test/metrics.test.mjs](test/metrics.test.mjs) | 83 | Syllables (20/20 exact), Flesch scores checked against the published formulas, durations, the writing score. |
 | [test/underline.test.mjs](test/underline.test.mjs) | 63 | Offset→Range mapping, the measuring mirror, hit-test maths, lifecycle. |
 | [test/popup.test.mjs](test/popup.test.mjs) | 67 | The toolbar popup: what the per-site switch writes, and that pages no extension may touch say so instead of offering a dead control. |
-| [test/welcome.test.mjs](test/welcome.test.mjs) | 64 | The first-run page, including that **no fragment of an API key** can reach it, that its demo runs the real engine rather than a mock, and that live.js would actually attach to the demo box. |
+| [test/welcome.test.mjs](test/welcome.test.mjs) | 65 | The first-run page, including that **no fragment of an API key** can reach it, that its demo runs the real engine rather than a mock, and that live.js would actually attach to the demo box. |
 | [test/badge.test.mjs](test/badge.test.mjs) | 50 | The badge and document panel, including that its numbers come from the engine and not from a string. |
 | [test/settings-ui.test.mjs](test/settings-ui.test.mjs) | 44 | The other half of the settings page: provider switching, Show/Hide on the key fields, and what **Test connection** says for a good key, a rejected key, no key, the wrong model and a dead network. |
-| [test/dictionary.test.mjs](test/dictionary.test.mjs) | 119 | Spell checking. Weighted hard toward **false positives**: 22 kinds of text that must never be underlined — names, acronyms, code, paths, accented and non-Latin words, French prose — plus that the word list knows English and does not know typos, that suggestions rank sensibly, and that a half-delivered list is refused rather than used. |
+| [test/dictionary.test.mjs](test/dictionary.test.mjs) | 142 | Spell checking. Weighted hard toward **false positives**: 22 kinds of text that must never be underlined — names, acronyms, code, paths, accented and non-Latin words, French prose — plus that the word list knows English and does not know typos, that suggestions rank sensibly, and that a half-delivered list is refused rather than used. |
 | [test/checker.test.mjs](test/checker.test.mjs) | 62 | Correctness rules, including the `a`/`an` acronym cases. Runs with **no word list loaded**, which is what proves the fallback path works. |
-| [test/worker.test.mjs](test/worker.test.mjs) | 48 | The service worker: first-install behaviour, frame election for the hotkey, the context menu, every one-shot message including serving the word list, and the streaming port including disconnect mid-stream. |
-| [test/options.test.mjs](test/options.test.mjs) | 36 | The real settings page: every field round-trips, and a save never destroys what it does not own. |
+| [test/worker.test.mjs](test/worker.test.mjs) | 58 | The service worker: first-install behaviour, frame election for the hotkey, the context menu, every one-shot message including serving the word list and the whole-answer grammar request, and the streaming port including disconnect mid-stream. |
+| [test/options.test.mjs](test/options.test.mjs) | 39 | The real settings page: every field round-trips, and a save never destroys what it does not own. |
 | [test/dom.test.mjs](test/dom.test.mjs) | 21 | The content script against jsdom: capture, streaming, replacement. |
 | [test/providers.test.mjs](test/providers.test.mjs) | 17 | Gemini SSE parsing, JSON split across chunks, error mapping, safety blocks. |
 | [test/manifest.test.mjs](test/manifest.test.mjs) | 16 | What Chrome checks before it runs a line: every path the manifest names exists, no name in the tree is reserved, and each icon really is the size its filename claims. |
 | [test/geometry.html](test/geometry.html) | **93, in real Chrome** | Underline and badge **pixel positions**. |
+| [test/extension.mjs](test/extension.mjs) | **14, in real Chrome, installed** | The extension loaded into Chrome for real: settings written through its own options page, a sentence typed into an ordinary web page, the request reaching a provider with our prompt in it, the corrections coming back as underlines under the right words, and clicking one editing the field. The only suite where nothing is stubbed but the provider. |
 | [test/flows.html](test/flows.html) | **47, in real Chrome** | The path a person actually takes: focus a field and let live.js decide for itself whether to attach, click a suggestion, watch the text change — and `execCommand` keeping Ctrl+Z working, which jsdom cannot judge at all. Also the whole word-list path end to end: live.js asking for it on focus, the real 275,000-word payload coming back, and the underline landing on the typo with real pixels under it. |
 
 ### The one test that is not automatic
@@ -688,6 +740,23 @@ It earned its place immediately by catching three bugs that every jsdom test pas
 jsdom also has no `document.execCommand`, so the suite exercises the **manual** replacement
 fallbacks. Chrome takes the `execCommand` path first because it preserves the native undo
 stack. Both matter; only the fallback is covered automatically.
+
+A third browser suite goes further and installs the extension.
+[test/extension.mjs](test/extension.mjs) loads `extension/` into a throwaway Chrome
+profile, writes settings through the real options page, types a sentence into an ordinary
+web page and watches a grammar correction come back and land under the right word. Every
+other suite stubs one end or the other — the jsdom tests stub the service worker, the
+worker tests stub the browser, both stub the provider — which leaves one seam nothing else
+covers: whether the three halves actually talk to each other once Chrome is holding them.
+A typo in a message name passes every other test in this repository and breaks the product
+completely.
+
+The provider in it is a stand-in for a local Ollama, served from the test process, so it
+needs no API key and nothing leaves the machine. The sentence it types — *"She have gone
+to the shops already today and she buy two apple"* — contains no misspelling, so the word
+list cannot produce a single underline: whatever appears came through the model path.
+Chrome 137 removed `--load-extension`, so it installs through the DevTools protocol
+instead; on an older browser, or none, it skips.
 
 Desktop app (`cd desktop && python run_tests.py`, 680 checks across thirteen suites; a
 handful need the test window to take focus, which Windows refuses to a background
@@ -776,9 +845,10 @@ If a key has ever left your machine, treat it as burned and
 - **The card and the badge are pointer-driven.** Pointing at a word opens the card and
   clicking the circle opens the list, but there is no keyboard route to either; the
   keyboard route to a rewrite is still `Ctrl+Alt+K` over a selection.
-- **Grammar checking sends the paragraph you are editing to your model.** Spelling stays
-  local and offline; grammar does not, because it cannot. Turn it off in Settings and the
-  app goes back to being entirely local, with the accuracy that implies.
+- **Grammar checking sends the paragraph you are editing to your model.** Both halves do
+  this — the extension and the desktop app. Spelling stays local and offline; grammar does
+  not, because it cannot. Turn it off in Settings (extension) or in the tray settings
+  (desktop) and it goes back to being entirely local, with the accuracy that implies.
 - **A free API key will rate-limit it.** Measured against Gemini's free tier, four
   requests at once had 89 of 120 refused. The checker backs off when that happens —
   doubling the gap up to about a request every 45 seconds — rather than failing. Spelling

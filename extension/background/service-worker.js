@@ -187,6 +187,43 @@ chrome.runtime.onMessage.addListener((msg, _sender, respond) => {
     return false;
   }
 
+  if (msg?.type === 'rewrite-buddy:complete') {
+    /* One prompt in, the whole answer out. The rewrite panel streams, because
+     * somebody is watching it arrive; grammar checking is not shown until it
+     * is complete, so there is nothing to stream to.
+     *
+     * The prompt is built in the content script, by the same aiedits.js the
+     * desktop app runs, so both halves ask the model exactly the same thing.
+     * This end only knows how to reach the provider.
+     */
+    (async () => {
+      const controller = new AbortController();
+      // A grammar check nobody is waiting for any more must not hold a
+      // connection open: the person has typed on, and the answer is stale.
+      const timer = setTimeout(() => controller.abort(), 25000);
+      try {
+        const settings = await loadSettings();
+        const provider = getProvider(settings.provider);
+        if (!provider) throw new Error(`Provider "${settings.provider}" cannot run here.`);
+        const problem = provider.validate(settings);
+        if (problem) throw new Error(problem);
+        let out = '';
+        for await (const piece of provider.stream({
+          system: msg.system, user: msg.user, settings, signal: controller.signal,
+        })) {
+          out += piece;
+          if (out.length > 12000) break;
+        }
+        respond({ ok: true, text: out });
+      } catch (err) {
+        respond({ ok: false, error: String(err?.message || err) });
+      } finally {
+        clearTimeout(timer);
+      }
+    })();
+    return true;
+  }
+
   if (msg?.type === 'rewrite-buddy:open-options') {
     chrome.runtime.openOptionsPage();
     respond({ ok: true });

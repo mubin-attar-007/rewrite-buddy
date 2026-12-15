@@ -15,6 +15,12 @@
 (() => {
   'use strict';
 
+  /* A page can be injected twice -- a frame that navigates while the tab is
+     still loading gets a second pass. Replacing the object mid-flight would
+     hand live.js a different copy of these functions than the answer it is
+     waiting for was built with, so the second pass stands down. */
+  if (window.__rbAiEdits) return;
+
   // Long enough for any ordinary message or paragraph; short enough that a
   // pasted document does not turn into an expensive request.
   const MAX_TEXT = 4000;
