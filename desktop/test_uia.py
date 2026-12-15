@@ -87,6 +87,7 @@ user32.GetAncestor.argtypes = [wintypes.HWND, ctypes.c_uint]
 
 WS_CHILD, WS_VISIBLE, WS_VSCROLL = 0x40000000, 0x10000000, 0x00200000
 ES_MULTILINE, ES_AUTOVSCROLL = 0x0004, 0x0040
+ES_READONLY = 0x0800
 
 
 def pump(root, seconds):
@@ -236,6 +237,43 @@ else:
         where = doc.caret()
         check("the caret is a position in the text, or honestly unknown",
               where is None or 0 <= where <= len(text), str(where))
+
+        print("\n10. text that cannot be edited is left alone")
+        # The rule itself: only an explicit refusal counts, because plenty of
+        # perfectly editable controls answer nothing at all.
+        real_property = uia._property
+        try:
+            uia._property = lambda element, prop: True
+            check("a surface that says it is read-only is refused",
+                  uia._read_only(None) is True)
+            uia._property = lambda element, prop: False
+            check("one that says it is editable is kept",
+                  uia._read_only(None) is False)
+            uia._property = lambda element, prop: None
+            check("and one that says nothing gets the benefit of the doubt",
+                  uia._read_only(None) is False)
+        finally:
+            uia._property = real_property
+
+        # And a real one. This is what a video's captions, an article and a
+        # terminal's output all look like from here, and underlining any of
+        # them is noise: the person cannot change a word of it.
+        readonly = user32.CreateWindowExW(
+            0, "EDIT", "Teh captions definately should not be underlined.",
+            WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_READONLY,
+            10, 230, 600, 80, wintypes.HWND(root.winfo_id()), None, None, None)
+        user32.SetFocus(readonly)
+        pump(root, 0.6)
+        if not ours():
+            skip("a real read-only control is skipped",
+                 "the test window lost the foreground")
+        else:
+            got = reader.focused()
+            check("a real read-only control is not offered for underlining",
+                  got is None or "captions" not in (got.text() or ""),
+                  repr((got.text() or "")[:44]) if got else "None")
+            if got is not None:
+                got.close()
 
         doc.close()
     reader.close()

@@ -55,6 +55,7 @@ PROP_CLASS_NAME = 30012
 PROP_NATIVE_WINDOW_HANDLE = 30020
 PROP_IS_TEXT_PATTERN_AVAILABLE = 30040
 PROP_IS_PASSWORD = 30019
+PROP_VALUE_IS_READ_ONLY = 30046
 PROP_IS_ENABLED = 30010
 
 TREESCOPE_DESCENDANTS = 4
@@ -665,6 +666,9 @@ class Reader:
                 return None
             pattern = _text_pattern(element)
             if pattern:
+                if _read_only(element):
+                    # Something to read, not something to write.
+                    return None
                 keep = True
                 return TextDocument(
                     element, pattern,
@@ -729,6 +733,8 @@ class Reader:
     def _candidate(self, element):
         if _property(element, PROP_IS_PASSWORD) is True:
             return None
+        if _read_only(element):
+            return None
         pattern = _text_pattern(element)
         if not pattern:
             return None
@@ -746,6 +752,27 @@ class Reader:
         # Ribbon boxes lose to anything else; after that, the surface with the
         # most text in it is the document, and a Document beats an Edit.
         return doc, (not decoy, length, doc.control_type == CONTROL_DOCUMENT)
+
+
+def _read_only(element) -> bool:
+    """Has this surface told us, in so many words, that it cannot be edited?
+
+    This is what keeps underlines off the captions on a video, the text of an
+    article, and the output scrolling past in a terminal -- none of which the
+    person can change, so marking a mistake in them is pure noise. Measured
+    against real applications:
+
+        page prose in Chrome      True
+        a video's captions        True
+        Windows Terminal output   True
+        a browser text box        False
+        Notepad                   False
+
+    It fails OPEN deliberately. A control that does not support the Value
+    pattern answers nothing at all, and plenty of perfectly editable surfaces
+    are of that kind, so only an explicit True is taken as a refusal.
+    """
+    return _property(element, PROP_VALUE_IS_READ_ONLY) is True
 
 
 def _as_hwnd(value) -> int:
