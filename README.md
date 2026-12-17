@@ -470,15 +470,15 @@ work, and re-running it is how the next step gets judged.
 the same benchmark sentences and scored the same way: the one that ships, a stricter one
 with a closed list of what counts as an error and four worked examples, and a thorough
 one that asks the model to read the text twice — once for spelling and punctuation, once
-for grammar. On the 65 sentences all three answered:
+for grammar. On the 145 sentences all three answered:
 
 | Prompt | Found | Corrected | Precision | F0.5 |
 |---|---|---|---|---|
-| **The one that ships** | 54% | 35% | **59%** | **51.6** |
-| Stricter, with examples | 43% | 28% | 63% | 50.3 |
-| Thorough, two passes | **66%** | 36% | 45% | 42.9 |
+| **The one that ships** | 52% | 31% | 53% | **46.5** |
+| Stricter, with examples | 40% | 24% | **58%** | 45.3 |
+| Thorough, two passes | **64%** | 33% | 46% | 42.5 |
 
-Both alternatives lose. Being stricter buys three points of precision for eleven points
+Both alternatives lose. Being stricter buys five points of precision for eleven points
 of recall. Being thorough finds a great deal more — and underlines a great deal of
 correct writing to do it, nearly all of it commas it wanted to add. A false underline is
 the most visible way a tool like this can be wrong, so the shipped wording stays. The
