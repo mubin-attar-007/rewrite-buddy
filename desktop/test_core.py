@@ -496,6 +496,35 @@ try:
     check("renaming a file to itself would NOT have detected it", renamed is True)
 
     locked.chmod(stat.S_IWRITE | stat.S_IREAD)
+
+    # ...but reading it is not replacing it. --verify answers "is my key
+    # inside the file I am about to send someone?", and that question comes
+    # up precisely while the app is running. It must not refuse, and it must
+    # not build.
+    import argparse
+    import inspect as _inspect
+    flags = [a for a in _inspect.getsource(build_exe.main).splitlines()
+             if "add_argument" in a]
+    check("--verify is offered", any("--verify" in f for f in flags), str(flags))
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--check", action="store_true")
+    parser.add_argument("--clean", action="store_true")
+    parser.add_argument("--verify", action="store_true")
+    check("and it is its own mode, not a kind of build",
+          parser.parse_args(["--verify"]).check is False)
+
+    built = []
+    verified = []
+    _build, _verify, _argv = build_exe.build, build_exe.verify, sys.argv
+    try:
+        build_exe.build = lambda *a, **k: built.append(1) or 0
+        build_exe.verify = lambda *a, **k: verified.append(1) or 0
+        sys.argv = ["build_exe.py", "--verify"]
+        code = build_exe.main()
+    finally:
+        build_exe.build, build_exe.verify, sys.argv = _build, _verify, _argv
+    check("--verify verifies", verified == [1] and code == 0, f"{verified} {code}")
+    check("and builds nothing", built == [], str(built))
 finally:
     build_exe.EXE = _real_exe
     shutil.rmtree(sandbox, ignore_errors=True)
@@ -523,7 +552,10 @@ for broken, key, want in [
     ({"liveDictionary": "Sevina"}, "liveDictionary", []),
     ({"liveDictionary": [1, 2]}, "liveDictionary", []),
     ({"liveDictionary": {"a": 1}}, "liveDictionary", []),
-    ({"liveStyleSuggestions": "off"}, "liveStyleSuggestions", True),
+    # A bad value falls back to the default, which is now off: style advice
+    # is an opinion, and the app does not volunteer one.
+    ({"liveStyleSuggestions": "off"}, "liveStyleSuggestions", False),
+    ({"liveStyleSuggestions": 1}, "liveStyleSuggestions", False),
     ({"liveIgnored": "spelling:teh"}, "liveIgnored", []),
     ({"liveIgnored": [None]}, "liveIgnored", []),
 ]:
@@ -539,6 +571,61 @@ check("a sensible config is left alone",
       and good["liveDictionary"] == ["Sevina", "Mubin"]
       and good["liveStyleSuggestions"] is False
       and good["liveIgnored"] == ["spelling:teh"], str(good))
+
+print("\n12. a changed default reaches someone who already has a config file")
+# The bug this guards: flipping a default in DEFAULTS changes nothing for
+# anyone who already has a config.json, because save_config writes every
+# setting, not only the ones they touched, and _merge rightly keeps them.
+old_file = {"liveStyleSuggestions": True, "liveDialect": "gb"}
+got = core._migrated(old_file, core._coerced(core._merge(core.DEFAULTS, old_file)))
+check("style advice saved by an older version is switched off",
+      got["liveStyleSuggestions"] is False, repr(got["liveStyleSuggestions"]))
+check("nothing else the user chose is touched", got["liveDialect"] == "gb")
+check("the config now records which defaults it has seen",
+      got["settingsVersion"] == core.SETTINGS_VERSION, repr(got["settingsVersion"]))
+
+since = {"settingsVersion": core.SETTINGS_VERSION, "liveStyleSuggestions": True}
+check("style advice switched on since then is left alone",
+      core._migrated(since, core._coerced(core._merge(core.DEFAULTS, since)))
+      ["liveStyleSuggestions"] is True)
+
+for odd in ({"settingsVersion": "two"}, {"settingsVersion": True},
+            {"settingsVersion": None}, {}):
+    saved = dict(odd, liveStyleSuggestions=True)
+    got = core._migrated(saved, core._coerced(core._merge(core.DEFAULTS, saved)))
+    check(f"{odd} counts as the oldest version",
+          got["liveStyleSuggestions"] is False)
+
+sandbox = Path(tempfile.mkdtemp(prefix="rb-migrate-"))
+_real_dir = core.config_dir
+try:
+    core.config_dir = lambda: sandbox
+    core.save_config({"liveUnderline": True, "liveStyleSuggestions": True})
+    check("a file written now is already current",
+          json.loads(core.config_path().read_text(encoding="utf-8"))
+          ["settingsVersion"] == core.SETTINGS_VERSION)
+    check("so the deliberate choice in it survives a reload",
+          core.load_config()["liveStyleSuggestions"] is True)
+
+    # Exactly the file the user is running today: written before the version
+    # existed, with the old default still in it.
+    stale = json.loads(core.config_path().read_text(encoding="utf-8"))
+    stale.pop("settingsVersion")
+    core.config_path().write_text(json.dumps(stale), encoding="utf-8")
+    first = core.load_config()
+    check("an older file loses the style advice it never asked for",
+          first["liveStyleSuggestions"] is False)
+    check("loading it did not rewrite it",
+          "settingsVersion" not in json.loads(
+              core.config_path().read_text(encoding="utf-8")))
+    check("and the rest of it is intact", first["liveUnderline"] is True)
+    core.save_config(first)
+    check("the next save is what records the version",
+          json.loads(core.config_path().read_text(encoding="utf-8"))
+          ["settingsVersion"] == core.SETTINGS_VERSION)
+finally:
+    core.config_dir = _real_dir
+    shutil.rmtree(sandbox, ignore_errors=True)
 
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

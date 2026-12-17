@@ -348,7 +348,7 @@ class SettingsWindow:
             "live_grammar": tk.BooleanVar(
                 value=cfg.get("liveGrammar") is not False),
             "live_style": tk.BooleanVar(
-                value=cfg.get("liveStyleSuggestions") is not False),
+                value=cfg.get("liveStyleSuggestions") is True),
         }
 
         # provider radio row
@@ -419,7 +419,8 @@ class SettingsWindow:
             ("live_underline", "Underline mistakes as I type, in any application"),
             ("live_grammar",
              "Check grammar with the model (uses your API key)"),
-            ("live_style", "Include style and clarity suggestions, not only mistakes"),
+            ("live_style",
+             "Also suggest clarity and style, not only mistakes (off by default)"),
         ):
             tk.Checkbutton(
                 win, text=text, variable=self.vars[var], bg=t.card, fg=t.text,

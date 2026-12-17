@@ -42,7 +42,10 @@
   })();
   if (!host && window.location.protocol === 'about:') return;
 
-  window.__rbLive = true;
+  /* The marker a second injection stands down on, and the one call the popup
+   * makes in every frame at once. An object rather than `true` because an
+   * injected function cannot otherwise reach into this closure. */
+  window.__rbLive = { status: () => statusAnswer() };
 
   const DEBOUNCE_TYPING = 550;
   const DEBOUNCE_FOCUS = 120;
@@ -125,6 +128,58 @@
   const statusReady = () =>
     prefsLoaded && !!checker() && !checkTimer && !dictionaryWait;
 
+  /** What this frame is seeing, for the popup.
+   *
+   *  Pulled out of the message handler because the popup asks twice over: a
+   *  message, which every frame of the page answers and only the first answer
+   *  survives, and an injection, which collects one answer per frame. On a
+   *  page where the editor is inside an iframe -- which is most rich editors
+   *  on the web -- the frame that answers the message first is usually the
+   *  empty top one, and the popup would report "no text field" over a box the
+   *  user is typing in.
+   */
+  /** Whether the caret is in THIS frame's field.
+   *
+   *  "Attached" is not enough to tell the popup which frame to believe. A
+   *  frame keeps watching the last field it saw, so after the user clicks from
+   *  the page into an iframe editor, both frames report a field and the popup
+   *  could show the stale count from the one nobody is typing in.
+   *
+   *  document.hasFocus() is no help: opening the popup is itself what takes
+   *  the focus off the page, so by the time anyone asks, every frame says no.
+   *  The active element survives that. In the parent frame it is the <iframe>
+   *  element, not the field we are watching, and that is the whole difference.
+   */
+  function fieldHasFocus() {
+    if (!attached) return false;
+    let here = document.activeElement;
+    // An editor inside an open shadow root puts its host here instead.
+    while (here && here.shadowRoot && here.shadowRoot.activeElement) {
+      here = here.shadowRoot.activeElement;
+    }
+    return here === attached.el || (!!here && attached.el.contains(here));
+  }
+
+  function statusAnswer() {
+    return {
+      ok: true,
+      /* Whether the three fields below mean anything yet. See statusReady. */
+      ready: statusReady(),
+      enabled,
+      attached: !!attached,
+      focused: fieldHasFocus(),
+      issues: issues.length,
+      host,
+      /* Labels only, never the dimension vector or the raw signals. The popup
+       * has nothing to do with those, and a smaller reply is a smaller thing
+       * to get wrong. */
+      tone: toneResult?.ready
+        ? toneResult.labels.map((l) => ({ label: l.label, emoji: l.emoji }))
+        : null,
+      goalSummary: goalsApi() ? goalsApi().describe(goals) : '',
+    };
+  }
+
   const checker = () => window.__rbChecker;
   const overlay = () => window.__rbUnderline;
   const badge = () => window.__rbBadge;
@@ -168,7 +223,7 @@
       disabledRules: g ? g.disabledRules : (s.disabledRules || []),
       enabledRules: g ? g.enabledRules : [],
       maxSentenceWords: g ? g.maxSentenceWords : undefined,
-      style: s.styleSuggestions !== false,
+      style: s.styleSuggestions === true,
     };
     ignored = new Set(s.ignoredIssues || []);
 
@@ -355,8 +410,14 @@
     }
 
     const before = issues.length;
-    issues = engine.check(model.text, checkOptions).filter((i) => !ignored.has(keyOf(i)));
-    issues = withGrammar(issues, grammarCache.get(model.text));
+    /* Dismissals are applied after the two sets of suggestions have been
+     * merged, and that order matters. Taking them out first left the span of
+     * a dismissed word free, so the model's own suggestion for the very same
+     * word -- which withGrammar would otherwise have dropped as a duplicate
+     * -- moved in and underlined it again. "Ignore" has to dismiss the
+     * mistake, not one engine's opinion of it. */
+    issues = withGrammar(engine.check(model.text, checkOptions),
+      grammarCache.get(model.text)).filter((i) => !ignored.has(keyOf(i)));
     askGrammar(model.text);
     /* Tone reads the same text the checker just read, on the same tick, so the
      * badge can never show a tone for one version of the field and a count for
@@ -390,7 +451,6 @@
     if (!extra || !extra.length) return local;
     const out = local.slice();
     for (const m of extra) {
-      if (ignored.has(keyOf(m))) continue;
       const clash = out.filter((o) => m.start < o.end && o.start < m.end);
       if (!clash.length) { out.push(m); continue; }
       const wider = clash.every((o) => m.start <= o.start && o.end <= m.end)
@@ -1121,22 +1181,7 @@
   try {
     chrome.runtime.onMessage.addListener((msg, _sender, respond) => {
       if (msg?.type !== 'rewrite-buddy:status') return false;
-      respond({
-        ok: true,
-        /* Whether the three fields below mean anything yet. See statusReady. */
-        ready: statusReady(),
-        enabled,
-        attached: !!attached,
-        issues: issues.length,
-        host,
-        /* Labels only, never the dimension vector or the raw signals. The
-         * popup has nothing to do with those, and a smaller reply is a smaller
-         * thing to get wrong. */
-        tone: toneResult?.ready
-          ? toneResult.labels.map((l) => ({ label: l.label, emoji: l.emoji }))
-          : null,
-        goalSummary: goalsApi() ? goalsApi().describe(goals) : '',
-      });
+      respond(statusAnswer());
       return false;
     });
   } catch { /* no runtime in tests */ }

@@ -7,7 +7,8 @@
  */
 import { JSDOM } from 'jsdom';
 import fs from 'node:fs';
-import { DEFAULTS } from '../extension/background/settings.js';
+import { DEFAULTS, SETTINGS_VERSION, loadSettings, saveSettings }
+  from '../extension/background/settings.js';
 
 const HTML = fs.readFileSync(new URL('../extension/options/options.html', import.meta.url), 'utf8');
 
@@ -85,7 +86,10 @@ console.log('\n== rule ids match the engine ==');
 
 console.log('\n== defaults are reflected ==');
 check('live checking is on by default', $('live-check').checked === true);
-check('style suggestions are on by default', $('style-suggestions').checked === true);
+/* Off, deliberately: a misspelling is a fact, a long sentence is an opinion,
+   and an opinion nobody asked for in a chat box is nagging. */
+check('style suggestions are OFF by default', $('style-suggestions').checked === false);
+check('DEFAULTS agrees', DEFAULTS.styleSuggestions === false);
 check('dialect defaults to American', $('dialect').value === 'us');
 check('every rule is on by default', ruleBoxes().every((b) => b.checked));
 check('the dictionary starts empty', $('dictionary').value === '');
@@ -189,7 +193,7 @@ console.log('\n== the saved shape is what the checker expects ==');
     dialect: s.dialect,
     dictionary: s.dictionary,
     disabledRules: s.disabledRules,
-    style: s.styleSuggestions !== false,
+    style: s.styleSuggestions === true,
   };
   const issues = w.__rbChecker.check('Sevina basically uses the color red.', opts);
   check('the dialect setting reaches the engine',
@@ -208,6 +212,44 @@ check('the hotkey is read from the browser, not hard-coded',
 $('shortcuts').click();
 check('the change-hotkey button opens Chrome\'s own shortcuts page',
   tabsOpened.includes('chrome://extensions/shortcuts'), JSON.stringify(tabsOpened));
+
+console.log('\n== a changed default reaches someone who already saved ==');
+{
+  /* The bug this guards: flipping a default in settings.js changes nothing for
+     anyone who has ever clicked Save, because their stored object holds the
+     old value for every switch and mergeDeep rightly keeps it. */
+  const keep = stored;
+
+  stored = { settings: { styleSuggestions: true, dialect: 'gb' } };
+  let s = await loadSettings();
+  check('style advice saved by an older version is switched off',
+    s.styleSuggestions === false, JSON.stringify(s.styleSuggestions));
+  check('nothing else the user chose is touched', s.dialect === 'gb', s.dialect);
+  check('the settings now record which defaults they have seen',
+    s.settingsVersion === SETTINGS_VERSION, String(s.settingsVersion));
+
+  stored = { settings: { settingsVersion: SETTINGS_VERSION, styleSuggestions: true } };
+  s = await loadSettings();
+  check('style advice switched on since then is left alone',
+    s.styleSuggestions === true, JSON.stringify(s.styleSuggestions));
+
+  stored = { settings: {} };
+  check('a fresh install starts with style advice off',
+    (await loadSettings()).styleSuggestions === false);
+  check('and DEFAULTS agrees', DEFAULTS.styleSuggestions === false);
+
+  stored = { settings: { styleSuggestions: true } };
+  await saveSettings({ styleSuggestions: true });
+  check('turning it back on in Options survives the next load',
+    (await loadSettings()).styleSuggestions === true,
+    JSON.stringify(stored.settings));
+
+  stored = { settings: { settingsVersion: 'two', styleSuggestions: true } };
+  check('a nonsense version counts as the oldest one',
+    (await loadSettings()).styleSuggestions === false);
+
+  stored = keep;
+}
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

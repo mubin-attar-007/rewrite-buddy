@@ -218,7 +218,14 @@ else:
               doc.select(first, first + 3, "cat") is False)
         selected = doc.select(first, first + 3, "teh")
         check("the right word can be selected", selected)
-        if selected:
+        if selected and not ours():
+            # Everything above only reads. This types, and a synthetic
+            # keystroke lands wherever Windows focus actually is -- so
+            # without this it types into whatever the person using the
+            # machine has in front of them. It has done exactly that.
+            skip("replacing a word in place",
+                 "another window has the foreground; nothing was typed")
+        elif selected:
             typed = winapi.type_text("the")
             check("the correction types", typed)
             pump(root, 0.4)
@@ -228,7 +235,7 @@ else:
             check("and nothing else moved",
                   after[3:] == text[3:], repr(after[3:40]))
             # Put it back, so the checks below see what they expect.
-            if doc.select(first, first + 3, "the"):
+            if doc.select(first, first + 3, "the") and ours():
                 winapi.type_text("teh")
                 pump(root, 0.4)
             check("and it can be put back", doc.text() == text, repr(doc.text()[:30]))

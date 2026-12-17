@@ -446,5 +446,78 @@ check("applying a fix closes the list",
       live_src.split("    def _ask(self")[1].split("\n    def ")[0]
       .count("self._close_panel()") == 1)
 
+print("\n8. the keys that walk the underlines")
+# Windows is the only judge of whether a combination can be registered, so
+# these go through the real API, exactly as section 1 does.
+walk = winapi.Hotkey.parse("Ctrl+Alt+.")
+check("the parser understands a punctuation key", walk.vk == 0xBE, hex(walk.vk))
+check("and names it the way a person would", walk.label == "Ctrl+Alt+.", walk.label)
+check("Enter too", winapi.Hotkey.parse("Ctrl+Alt+Enter").label == "Ctrl+Alt+Enter")
+
+seen = []
+main = winapi.Hotkey.parse(TEST_HOTKEY)
+extra_a = winapi.Hotkey.parse("Ctrl+Alt+Shift+.")
+extra_b = winapi.Hotkey.parse("Ctrl+Alt+Shift+,")
+listener = winapi.HotkeyListener(
+    main, lambda: seen.append("main"),
+    [(extra_a, lambda: seen.append("a")), (extra_b, lambda: seen.append("b"))])
+th = threading.Thread(target=listener.run, daemon=True)
+th.start()
+ready = listener.wait_until_ready()
+check("a listener holding several hotkeys still registers", ready, listener.error or "")
+check("and it took the extras too, not just the main one",
+      listener.refused == [], str(listener.refused))
+
+# A combination another program owns must not take the main hotkey down with
+# it: the rewrite is the feature, the rest is convenience.
+blocker = winapi.HotkeyListener(winapi.Hotkey.parse("Ctrl+Alt+Shift+F9"), lambda: None)
+tb = threading.Thread(target=blocker.run, daemon=True)
+tb.start()
+blocker.wait_until_ready()
+clashing = winapi.HotkeyListener(
+    winapi.Hotkey.parse("Ctrl+Alt+Shift+F10"), lambda: seen.append("main2"),
+    [(winapi.Hotkey.parse("Ctrl+Alt+Shift+F9"), lambda: seen.append("clash"))])
+tc = threading.Thread(target=clashing.run, daemon=True)
+tc.start()
+check("a hotkey another program owns does not stop the app starting",
+      clashing.wait_until_ready(timeout=2.0), clashing.error or "")
+check("and the refusal is reported rather than swallowed",
+      clashing.refused == ["Ctrl+Alt+Shift+F9"], str(clashing.refused))
+clashing.stop(); tc.join(timeout=2)
+blocker.stop(); tb.join(timeout=2)
+listener.stop(); th.join(timeout=2)
+check("every listener thread exits cleanly",
+      not th.is_alive() and not tb.is_alive() and not tc.is_alive())
+
+# The app side: which keys it asks for, and what they do when pressed.
+check("the app names the keys in one place", "LIVE_KEYS = (" in src)
+for spec in ('"Ctrl+Alt+."', '"Ctrl+Alt+,"', '"Ctrl+Alt+Enter"',
+             '"Ctrl+Alt+Backspace"'):
+    check(f"including {spec}", spec in src)
+check("they are handed to the listener with the main hotkey",
+      "self.live_hotkeys()" in src.split("def start_hotkey")[1][:600])
+check("they are only held while underlining is on",
+      'if not self.cfg.get("liveUnderline")' in src.split("def live_hotkeys")[1][:400])
+check("switching underlining on claims them",
+      "self.sync_live_keys()" in src.split("def _live_go")[1].split("\n    def ")[0])
+check("switching it off gives them back",
+      "self.sync_live_keys()" in src.split("def stop_live")[1].split("\n    def ")[0])
+key_body = src.split("def _live_key")[1].split("\n    def ")[0]
+check("a press does nothing while the app is paused", "self.paused" in key_body)
+check("or when underlining is not running",
+      "self.live is None or not self.live.running" in key_body)
+check("one key walks forwards and back", "self.live.cycle(step)" in key_body)
+check("and one applies what the card shows",
+      "self.live.apply_shown()" in key_body)
+check("and one dismisses it", "self.live.ignore_shown()" in key_body)
+
+check("the checker takes those two from any thread",
+      "def cycle(self" in live_src and "def apply_shown(self" in live_src)
+check("by the queue a click already uses, not by touching Windows",
+      'self._ask("cycle"' in live_src and 'self._ask("apply-shown"' in live_src
+      and 'self._ask("ignore-shown"' in live_src)
+check("every key the app asks for parses",
+      all(winapi.Hotkey.parse(spec) for spec, _, _ in rewrite_buddy.App.LIVE_KEYS))
+
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

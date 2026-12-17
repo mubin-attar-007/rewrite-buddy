@@ -25,6 +25,7 @@ const MANIFEST = JSON.parse(
 
 async function open({ url = 'https://example.com/page', settings = {},
                       status = { ok: true, enabled: true, attached: true, issues: 3 },
+                      frames = null,
                       statusThrows = false, injectFails = false,
                       warmUpAsks = 0, shortcut = 'Ctrl+Shift+K',
                       onReady = null } = {}) {
@@ -49,25 +50,32 @@ async function open({ url = 'https://example.com/page', settings = {},
     },
     tabs: {
       query: async () => ([{ id: 7, url }]),
-      sendMessage: async () => {
-        // A tab with no content script refuses the first ask and answers the
-        // second, once the popup has injected the engine into it.
-        if (statusThrows && !injected.length) throw new Error('no receiver');
+      create: (opts) => opened.push(opts.url),
+    },
+    scripting: {
+      /* Two different calls go through here. One carries `func`: that is the
+         popup asking every frame what it is seeing, and Chrome answers with
+         one entry per frame. The other carries `files`: that is the popup
+         putting the engine into a tab that never got one. */
+      executeScript: async (o) => {
+        if (injectFails) throw new Error('cannot access contents of the page');
+        if (!o.func) { injected.push(o); return []; }
+        // A tab with no content script refuses the ask until the engine is in.
+        if (statusThrows && !injected.length) throw new Error('cannot access');
         asks.push(1);
         // A freshly injected engine answers from state it has not filled in
         // yet, and says so, until its first check has run.
         if (asks.length <= warmUpAsks) {
-          return { ok: true, ready: false, enabled: true, attached: false, issues: 0 };
+          return [{ result: { ok: true, ready: false, enabled: true,
+                              attached: false, issues: 0 } }];
         }
-        return { ready: true, ...status };
-      },
-      create: (opts) => opened.push(opts.url),
-    },
-    scripting: {
-      executeScript: async (o) => {
-        if (injectFails) throw new Error('cannot access contents of the page');
-        injected.push(o);
-        return [];
+        /* Injecting the engine is what makes a silent tab answer, so a page
+           whose frames all reported null answers properly afterwards. */
+        const silent = frames && frames.every((a) => !a);
+        const answers = (!frames || (silent && injected.length))
+          ? [{ ready: true, ...status }]
+          : frames;
+        return answers.map((result) => ({ result }));
       },
     },
     commands: { getAll: async () => ([{ name: 'rewrite-selection', shortcut }]) },
@@ -353,6 +361,92 @@ console.log('\n== what the popup does NOT do ==');
     !/chrome\.tabs\.(?!query|sendMessage|create)/.test(src));
   check('the injected list comes from the manifest, never typed out here',
     /getManifest\(\)\s*\.content_scripts/.test(src));
+}
+
+console.log('\n== a page whose editor lives in an iframe ==');
+{
+  /* Most rich editors on the web put the editable body in an iframe. The top
+     frame then has nothing in it, answers the popup first, and the popup used
+     to report "no text field" over a box full of suggestions. */
+  const { $ } = await open({ frames: [
+    { ok: true, ready: true, enabled: true, attached: false, issues: 0 },
+    { ok: true, ready: true, enabled: true, attached: true, issues: 4 },
+  ] });
+  check('the frame the user is typing in is the one reported',
+    $('count').textContent === '4 suggestions', $('count').textContent);
+  check('and it is styled as needing attention',
+    $('count').classList.contains('has'));
+}
+{
+  const { $ } = await open({ frames: [
+    { ok: true, ready: true, enabled: false, attached: false, issues: 0 },
+    { ok: true, ready: true, enabled: true, attached: true, issues: 2 },
+  ] });
+  check('one iframe switched off does not turn the whole count off',
+    $('count').textContent === '2 suggestions', $('count').textContent);
+}
+{
+  /* A frame does not let go of the last field it saw, so after a click from
+     the page into an iframe editor BOTH frames report one. Only one of them
+     holds the caret, and that is the count worth showing. This is not
+     hypothetical: the real browser does exactly this. */
+  const { $ } = await open({ frames: [
+    { ok: true, ready: true, enabled: true, attached: true, focused: false, issues: 9 },
+    { ok: true, ready: true, enabled: true, attached: true, focused: true, issues: 2 },
+  ] });
+  check('between two frames with a field, the one with the caret is believed',
+    $('count').textContent === '2 suggestions', $('count').textContent);
+}
+{
+  const { $ } = await open({ frames: [
+    { ok: true, ready: true, enabled: true, attached: true, focused: false, issues: 7 },
+    { ok: true, ready: true, enabled: true, attached: false, focused: false, issues: 0 },
+  ] });
+  check('and with no caret anywhere, a field still beats an empty frame',
+    $('count').textContent === '7 suggestions', $('count').textContent);
+}
+{
+  // An advert frame that has finished looking must not outrank the editor.
+  const { $ } = await open({ frames: [
+    { ok: true, ready: true, enabled: true, attached: false, issues: 0 },
+    { ok: true, ready: true, enabled: true, attached: false, issues: 0 },
+    { ok: true, ready: true, enabled: true, attached: true, issues: 1 },
+  ] });
+  check('one field among many empty frames still wins',
+    $('count').textContent === '1 suggestion', $('count').textContent);
+}
+{
+  const { $ } = await open({ frames: [
+    { ok: true, ready: true, enabled: false, attached: false, issues: 0 },
+    { ok: true, ready: true, enabled: false, attached: false, issues: 0 },
+  ] });
+  check('when every frame is off, the popup says so',
+    $('count').textContent === 'off here', $('count').textContent);
+}
+{
+  const { $ } = await open({ frames: [
+    { ok: true, ready: true, enabled: true, attached: false, issues: 0 },
+  ] });
+  check('and a page with no field anywhere still says that',
+    $('count').textContent === 'no text field', $('count').textContent);
+}
+{
+  /* Chrome hands back one entry per frame; frames that never ran the engine
+     report null, and those are not answers. */
+  const { $, injected } = await open({ frames: [null, null,
+    { ok: true, ready: true, enabled: true, attached: true, issues: 5 }] });
+  check('frames with no engine in them are ignored, not counted as empty',
+    $('count').textContent === '5 suggestions', $('count').textContent);
+  check('and nothing is injected when one frame already answers',
+    injected.length === 0, JSON.stringify(injected));
+}
+{
+  const { $, injected } = await open({ frames: [null, null] });
+  check('a tab where no frame answers gets the engine injected',
+    injected.length === 1 && injected[0].files?.length > 5,
+    JSON.stringify(injected));
+  check('and the count arrives once it is in',
+    $('count').hidden === false, $('count').textContent);
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

@@ -607,6 +607,10 @@
      * the best part of a second to check, every keystroke. Walking back
      * touches each space once. */
     const WS = /\s/;
+    const LETTER = /[A-Za-z]/;
+    // Only ever between two letters: "o'clock", "e-mail". A trailing one
+    // belongs to the punctuation after the word, not to the word.
+    const JOINER = /['\u2019-]/;
     const punctuation = /[,;:!?.]/g;
     while ((m = punctuation.exec(text)) !== null) {
       let from = m.index;
@@ -682,8 +686,19 @@
       // An ellipsis usually suspends a sentence rather than ending it:
       // "Hmm... okay" is not a missing capital.
       if (/\.\.+\s*$/.test(before)) continue;
-      add(i, i + 1, TYPE.GRAMMAR,
-          'Start the sentence with a capital letter.', [ch.toUpperCase()]);
+      /* The whole word, not just its first letter. The correction is the
+       * same one either way, but a one-character underline under the "t" of
+       * "the", on a card offering "T", reads like some stranger suggestion
+       * that happens to be a letter. "the -> The" is what was meant, and it
+       * is what every other proofreader shows. */
+      let end = i + 1;
+      while (end < text.length
+             && (LETTER.test(text[end])
+                 || (JOINER.test(text[end]) && LETTER.test(text[end + 1] || '')))) {
+        end += 1;
+      }
+      add(i, end, TYPE.GRAMMAR, 'Start the sentence with a capital letter.',
+          [ch.toUpperCase() + text.slice(i + 1, end)]);
     }
 
     /* Phrase corrections run before the style layer and after spelling. The

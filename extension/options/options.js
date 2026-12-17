@@ -139,7 +139,7 @@ el.liveCheck.checked = settings.liveCheck !== false;
 el.liveGrammar.checked = settings.liveGrammar !== false;
 el.toneDetection.checked = settings.toneDetection !== false;
 el.dialect.value = settings.dialect || 'us';
-el.styleSuggestions.checked = settings.styleSuggestions !== false;
+el.styleSuggestions.checked = settings.styleSuggestions === true;
 const offRules = new Set(settings.disabledRules || []);
 for (const box of ruleBoxes()) box.checked = !offRules.has(box.dataset.rule);
 el.dictionary.value = (settings.dictionary || []).join('\n');

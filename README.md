@@ -139,6 +139,15 @@ Nothing to press. Put the cursor in any text box and mistakes get underlined as 
 | Green | It is bland | vague words, weak intensifiers (`very good` → `excellent`) |
 | Purple | The register is off | hedging (`I think`, `in my opinion`) |
 
+Red is on. **The other three are off until you switch them on** in settings, under
+*Style suggestions*: a misspelling is a fact, but whether a sentence is too long is an
+opinion, and nobody asked for one while they are typing a chat message. They used to be
+on, so anyone who installed before this has them switched off once, automatically; turn
+them back on and they stay on.
+
+**Ignore** dismisses the mistake, not one engine's opinion of it — dismissing a
+misspelling does not leave the model free to underline the same word again.
+
 Click a squiggle for the fix. Each card offers the correction, **Ignore** (remembered
 across sessions) and **Add to dictionary** for brand names and jargon.
 
@@ -281,7 +290,10 @@ Settings page → **Writing checks**:
 - **Dialect** — American, British, Canadian or Australian. This is a separate question
   from spelling: it decides which variant is *suggested* to you, not which ones count as
   English. Canadian correctly keeps American `-ize` with British `-our`.
-- **Style suggestions** — turn the blue, green and purple layers off and keep only mistakes.
+- **Style suggestions** — the blue, green and purple layers. **Off by default**: a
+  misspelling is a fact, whether a sentence is too long is an opinion, and an opinion
+  offered unasked in a chat box or a commit message is nagging. Switch them on when you
+  are writing something that wants the advice.
 - **Check grammar with the model as well** — the one check that uses the network. On by
   default, because without it the underlines miss most of what a proofreader marks; off,
   everything else keeps working and nothing you type is sent anywhere. It uses the provider
@@ -501,6 +513,24 @@ by the most serious of them — and clicking it lists them all, each one a click
 from being applied. Both are the same windows Grammarly draws, and they behave the way
 the extension's own card and badge do, because they are built from the same rules.
 
+**And you can fix it without touching the mouse.** While underlining is on, four keys
+walk the suggestions in whatever application you are typing in:
+
+| Key | Does |
+|---|---|
+| `Ctrl+Alt+.` | The next suggestion — opens its card, and comes round to the first at the end |
+| `Ctrl+Alt+,` | The previous one |
+| `Ctrl+Alt+Enter` | Take the correction the card is showing |
+| `Ctrl+Alt+Backspace` | Dismiss that suggestion |
+
+A card opened with a key stays open while you read it — the pointer is nowhere near it,
+so the usual "you have hovered away" rule would close it in half a second. The moment
+the pointer really moves, the mouse is in charge again. The keys are held only while
+underlining is switched on, so a feature you have turned off is not quietly taking four
+global shortcuts from everything else on the machine, and one of them being refused by
+another program is reported and stepped over rather than fatal — the rewrite hotkey is
+the one that has to work.
+
 Neither of them ever takes the foreground. They are mapped once by Windows with
 `SW_SHOWNOACTIVATE` and carry `WS_EX_NOACTIVATE`, so the caret stays exactly where it
 was and the correction is typed into the right place. Before a single keystroke is
@@ -603,7 +633,8 @@ A few decisions worth knowing about:
 - **Closed shadow DOM** for the panel, so no site's CSS can reach in and no site's script can
   read it.
 - **Single-frame election.** The service worker probes every frame and scores them, so an
-  iframe-based editor never opens two panels.
+  iframe-based editor never opens two panels. The popup asks the same way: every frame
+  answers, and the one holding the caret is the one believed.
 - **The model is told the text is data, not instructions.** A selection containing
   "ignore previous instructions" gets rewritten, not obeyed.
 
@@ -667,8 +698,8 @@ npm test          # unit tests, then the real-browser pass
 npm run test:unit # jsdom only
 ```
 
-**2,394 checks in total** — 1,517 for the extension in jsdom, 154 in real headless Chrome,
-680 for the desktop app, 43 for the share-safety scanner. None need a network or an
+**2,504 checks in total** — 1,545 for the extension in jsdom, 159 in real headless Chrome,
+757 for the desktop app, 43 for the share-safety scanner. None need a network or an
 API key, and none talk to a model. One further suite is manual and does need a key:
 [the shipped exe through the real hotkey](#the-one-test-that-is-not-automatic).
 
@@ -677,23 +708,23 @@ API key, and none talk to a model. One further suite is manual and does need a k
 | [test/phrases.test.mjs](test/phrases.test.mjs) | 229 | The phrase corrections. Weighted hard toward **false positives**: correct prose that must not be touched, and the exact phrases left out because they need a parser. |
 | [test/tone.test.mjs](test/tone.test.mjs) | 156 | Tone. That it refuses to guess from too little text, never contradicts itself, and reads the same when the text triples in length. |
 | [test/goals.test.mjs](test/goals.test.mjs) | 127 | Goals. Proves they change what the checker actually reports, and that an explicit user switch always outranks a goal. |
-| [test/live.test.mjs](test/live.test.mjs) | 191 | The offset model, target selection, persistence, applying a fix, and the whole keyboard path — cycling, focus return, the live-region announcements. Also the model's half: that it is asked once per paragraph and not per keystroke, that a local rule beats it on the same word but a wider correction beats the rule, and that an answer which arrives after the user has typed on is thrown away rather than drawn at the wrong offsets. |
+| [test/live.test.mjs](test/live.test.mjs) | 193 | The offset model, target selection, persistence, applying a fix, and the whole keyboard path — cycling, focus return, the live-region announcements. Also the model's half: that it is asked once per paragraph and not per keystroke, that a local rule beats it on the same word but a wider correction beats the rule, and that an answer which arrives after the user has typed on is thrown away rather than drawn at the wrong offsets. |
 | [test/rules.test.mjs](test/rules.test.mjs) | 87 | Style, clarity, punctuation and all four dialects. Weighted toward **false positives** — most of it asserts we stay quiet. |
 | [test/metrics.test.mjs](test/metrics.test.mjs) | 83 | Syllables (20/20 exact), Flesch scores checked against the published formulas, durations, the writing score. |
 | [test/underline.test.mjs](test/underline.test.mjs) | 63 | Offset→Range mapping, the measuring mirror, hit-test maths, lifecycle. |
-| [test/popup.test.mjs](test/popup.test.mjs) | 67 | The toolbar popup: what the per-site switch writes, and that pages no extension may touch say so instead of offering a dead control. |
+| [test/popup.test.mjs](test/popup.test.mjs) | 79 | The toolbar popup: what the per-site switch writes, that pages no extension may touch say so instead of offering a dead control, and which frame's count is believed on a page whose editor lives in an iframe. |
 | [test/welcome.test.mjs](test/welcome.test.mjs) | 65 | The first-run page, including that **no fragment of an API key** can reach it, that its demo runs the real engine rather than a mock, and that live.js would actually attach to the demo box. |
 | [test/badge.test.mjs](test/badge.test.mjs) | 50 | The badge and document panel, including that its numbers come from the engine and not from a string. |
 | [test/settings-ui.test.mjs](test/settings-ui.test.mjs) | 44 | The other half of the settings page: provider switching, Show/Hide on the key fields, and what **Test connection** says for a good key, a rejected key, no key, the wrong model and a dead network. |
 | [test/dictionary.test.mjs](test/dictionary.test.mjs) | 142 | Spell checking. Weighted hard toward **false positives**: 22 kinds of text that must never be underlined — names, acronyms, code, paths, accented and non-Latin words, French prose — plus that the word list knows English and does not know typos, that suggestions rank sensibly, and that a half-delivered list is refused rather than used. |
-| [test/checker.test.mjs](test/checker.test.mjs) | 62 | Correctness rules, including the `a`/`an` acronym cases. Runs with **no word list loaded**, which is what proves the fallback path works. |
+| [test/checker.test.mjs](test/checker.test.mjs) | 67 | Correctness rules, including the `a`/`an` acronym cases. Runs with **no word list loaded**, which is what proves the fallback path works. |
 | [test/worker.test.mjs](test/worker.test.mjs) | 58 | The service worker: first-install behaviour, frame election for the hotkey, the context menu, every one-shot message including serving the word list and the whole-answer grammar request, and the streaming port including disconnect mid-stream. |
-| [test/options.test.mjs](test/options.test.mjs) | 39 | The real settings page: every field round-trips, and a save never destroys what it does not own. |
+| [test/options.test.mjs](test/options.test.mjs) | 48 | The real settings page: every field round-trips, and a save never destroys what it does not own. |
 | [test/dom.test.mjs](test/dom.test.mjs) | 21 | The content script against jsdom: capture, streaming, replacement. |
 | [test/providers.test.mjs](test/providers.test.mjs) | 17 | Gemini SSE parsing, JSON split across chunks, error mapping, safety blocks. |
 | [test/manifest.test.mjs](test/manifest.test.mjs) | 16 | What Chrome checks before it runs a line: every path the manifest names exists, no name in the tree is reserved, and each icon really is the size its filename claims. |
 | [test/geometry.html](test/geometry.html) | **93, in real Chrome** | Underline and badge **pixel positions**. |
-| [test/extension.mjs](test/extension.mjs) | **14, in real Chrome, installed** | The extension loaded into Chrome for real: settings written through its own options page, a sentence typed into an ordinary web page, the request reaching a provider with our prompt in it, the corrections coming back as underlines under the right words, and clicking one editing the field. The only suite where nothing is stubbed but the provider. |
+| [test/extension.mjs](test/extension.mjs) | **19, in real Chrome, installed** | The extension loaded into Chrome for real: settings written through its own options page, a sentence typed into an ordinary web page, the request reaching a provider with our prompt in it, the corrections coming back as underlines under the right words, and clicking one editing the field. The only suite where nothing is stubbed but the provider. |
 | [test/flows.html](test/flows.html) | **47, in real Chrome** | The path a person actually takes: focus a field and let live.js decide for itself whether to attach, click a suggestion, watch the text change — and `execCommand` keeping Ctrl+Z working, which jsdom cannot judge at all. Also the whole word-list path end to end: live.js asking for it on focus, the real 275,000-word payload coming back, and the underline landing on the typo with real pixels under it. |
 
 ### The one test that is not automatic
@@ -758,7 +789,7 @@ list cannot produce a single underline: whatever appears came through the model 
 Chrome 137 removed `--load-extension`, so it installs through the DevTools protocol
 instead; on an older browser, or none, it skips.
 
-Desktop app (`cd desktop && python run_tests.py`, 680 checks across thirteen suites; a
+Desktop app (`cd desktop && python run_tests.py`, 757 checks across thirteen suites; a
 handful need the test window to take focus, which Windows refuses to a background
 process, so a run started from another window reports those as skipped rather than
 failed): prompt parity with
@@ -772,13 +803,13 @@ them talk to Windows rather than to a stub:
 
 | Suite | Checks | What it covers |
 |---|---|---|
-| [desktop/test_jsengine.py](desktop/test_jsengine.py) | 45 | That the desktop app really runs the extension's checker: the whole 275,114-word list, the same suggestions, offsets that survive an emoji, 2,730 characters checked in about 100ms against a 550ms budget, and eight threads getting the same answer. |
-| [desktop/test_uia.py](desktop/test_uia.py) | 30 | A real Win32 edit control, created by the test, read through UI Automation. The off-by-one that started this: a provider that returns `\r\n` but counts it as one character. A word at the start of a line must start at the left margin. |
+| [desktop/test_jsengine.py](desktop/test_jsengine.py) | 46 | That the desktop app really runs the extension's checker: the whole 275,114-word list, the same suggestions, offsets that survive an emoji, 2,730 characters checked in about 100ms against a 550ms budget, and eight threads getting the same answer. |
+| [desktop/test_uia.py](desktop/test_uia.py) | 13 + 17 | A real Win32 edit control, created by the test, read through UI Automation. The off-by-one that started this: a provider that returns `\r\n` but counts it as one character. A word at the start of a line must start at the left margin. The 17 are the ones that need the test's own window in front, including the only one in the project that types into a live control; a run started from another window skips them. |
 | [desktop/test_overlay.py](desktop/test_overlay.py) | 42 | The window styles Windows actually reports: click-through, never activated, not in Alt-Tab. That creating and drawing on it does not move the foreground away from a real window placed in front of it. That its colours still match `extension/content/underline.js`. That after being hidden and drawn again the window Windows reports is where the marks are — it once sat at -32000,-32000 reporting itself drawn, at the right size, with the right marks on it. |
 | [desktop/test_card.py](desktop/test_card.py) | 26 | The card against Windows: that the pointer really lands on it, that it never takes the foreground, and that the window is where it says it is. |
 | [desktop/test_badge.py](desktop/test_badge.py) | 58 | The circle and its list: where the dot goes for a field half off the screen, what colour it takes from a mixture of issues, that the pointer hits the round part, and that clicking a row in the list runs that row's fix. |
-| [desktop/test_aicheck.py](desktop/test_aicheck.py) | 49 | The model's half, against a stubbed provider: the throttle, the backoff when a free key's quota runs out, what happens to a reply that is not a correction, and the diff that turns corrected text back into underlines in the right places. |
-| [desktop/test_live.py](desktop/test_live.py) | 88 | The loop, one tick at a time against fakes. Mostly the refusals: not when the window is behind, not over our own windows, not before the checker has loaded, and not when the text read back is not the text that was checked. Also that every drawing order reaches the window it is addressed to, after one quietly did not. |
+| [desktop/test_aicheck.py](desktop/test_aicheck.py) | 51 | The model's half, against a stubbed provider: the throttle, the backoff when a free key's quota runs out, what happens to a reply that is not a correction, and the diff that turns corrected text back into underlines in the right places. |
+| [desktop/test_live.py](desktop/test_live.py) | 119 | The loop, one tick at a time against fakes. Mostly the refusals: not when the window is behind, not over our own windows, not before the checker has loaded, and not when the text read back is not the text that was checked. Also that every drawing order reaches the window it is addressed to, after one quietly did not, and that the four keys walk the suggestions, apply one, dismiss one, and leave a card open while the pointer sits still. |
 
 ## Sharing this with someone else
 
@@ -842,9 +873,6 @@ If a key has ever left your machine, treat it as burned and
   signatures before giving up.
 - **The desktop app is Windows-only.** It uses `RegisterHotKey`, `SendInput` and the
   Win32 clipboard directly. macOS and Linux would each need their own implementation.
-- **The card and the badge are pointer-driven.** Pointing at a word opens the card and
-  clicking the circle opens the list, but there is no keyboard route to either; the
-  keyboard route to a rewrite is still `Ctrl+Alt+K` over a selection.
 - **Grammar checking sends the paragraph you are editing to your model.** Both halves do
   this — the extension and the desktop app. Spelling stays local and offline; grammar does
   not, because it cannot. Turn it off in Settings (extension) or in the tray settings

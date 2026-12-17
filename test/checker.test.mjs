@@ -33,8 +33,23 @@ ok('an before consonant', check('an dog').some((i) => i.replacements[0] === 'a')
 ok('space before punctuation', check('hello , world').some((i) => i.type === 'style'));
 ok('missing space after comma', check('one,two').some((i) => /Add a space/.test(i.message)));
 ok('double space', check('one  two').some((i) => /single space/.test(i.message)));
-ok('sentence capitalisation', check('hello. world is here').some((i) => i.replacements[0] === 'W'));
-ok('first letter of text', check('hello there').some((i) => i.replacements[0] === 'H'));
+ok('sentence capitalisation', check('hello. world is here').some((i) => i.replacements[0] === 'World'));
+ok('first letter of text', check('hello there').some((i) => i.replacements[0] === 'Hello'));
+/* The whole word is marked, not the one letter that changes: a card offering
+   "W" under a single underlined character is a different-looking suggestion
+   from "world -> World", and reads like a bug. */
+{
+  const cap = check('hello. world is here').filter((i) => /capital letter/.test(i.message))[1];
+  ok('the underline covers the whole word', cap.text === 'world', JSON.stringify(cap));
+  ok('and the correction is the whole word', cap.replacements[0] === 'World',
+    JSON.stringify(cap.replacements));
+}
+ok("a word with an apostrophe in it is marked whole",
+  check("o'clock is odd").some((i) => i.text === "o'clock" && i.replacements[0] === "O'clock"));
+ok('a hyphenated word too',
+  check('e-mail me.').some((i) => i.text === 'e-mail' && i.replacements[0] === 'E-mail'));
+ok('the lone pronoun is still one letter',
+  check('i went.').some((i) => i.text === 'i' && i.replacements[0] === 'I'));
 
 console.log('\n2. must NOT flag (precision)');
 const clean = [
@@ -192,9 +207,9 @@ for (const [text, label] of [
      caps(text).length === 1, JSON.stringify(caps(text)));
 }
 ok('a new line that really does start lowercase is still flagged',
-   caps('hello\nworld is here').includes('w'));
+   caps('hello\nworld is here').includes('world'));
 ok('and a real missing capital after a full stop',
-   caps('this is a sentence. and another one').includes('a'));
+   caps('this is a sentence. and another one').includes('and'));
 
 ok('unicode text does not crash', check('café naïve 日本語 🎉 teh').length >= 1);
 ok('newlines handled', check('line one\nline two').length >= 0);

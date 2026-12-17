@@ -138,13 +138,52 @@ class App:
 
     # ----------------------------- hotkey -----------------------------------
 
+    # The keys that walk the underlines. They exist because the card and the
+    # circle were reachable only with a pointer: a keyboard user could see
+    # every suggestion and open none of them. Registered only while
+    # underlining is on, so the app does not hold three global keys hostage
+    # for a feature that is switched off.
+    LIVE_KEYS = (
+        ("Ctrl+Alt+.", "cycle", 1),          # the next suggestion
+        ("Ctrl+Alt+,", "cycle", -1),         # the previous one
+        ("Ctrl+Alt+Enter", "apply", 0),      # take the correction shown
+        ("Ctrl+Alt+Backspace", "ignore", 0),  # dismiss the suggestion shown
+    )
+
+    def live_hotkeys(self):
+        """[(Hotkey, callback)] for the keys that walk the underlines."""
+        if not self.cfg.get("liveUnderline"):
+            return []
+        out = []
+        for spec, what, step in self.LIVE_KEYS:
+            try:
+                key = winapi.Hotkey.parse(spec)
+            except ValueError:
+                continue
+            out.append((key, self._live_key(what, step)))
+        return out
+
+    def _live_key(self, what: str, step: int):
+        """A hotkey handler that does nothing unless underlining is running."""
+        def pressed():
+            if self.paused or self.live is None or not self.live.running:
+                return
+            if what == "cycle":
+                self.live.cycle(step)
+            elif what == "apply":
+                self.live.apply_shown()
+            else:
+                self.live.ignore_shown()
+        return pressed
+
     def start_hotkey(self) -> tuple[bool, str]:
         try:
             hotkey = winapi.Hotkey.parse(self.cfg["hotkey"])
         except ValueError as e:
             return False, f"{self.cfg['hotkey']!r} is not a usable hotkey: {e}"
 
-        self.hotkey_listener = winapi.HotkeyListener(hotkey, self.on_hotkey)
+        self.hotkey_listener = winapi.HotkeyListener(
+            hotkey, self.on_hotkey, self.live_hotkeys())
         self.hotkey_thread = threading.Thread(
             target=self.hotkey_listener.run, name="hotkey", daemon=True)
         self.hotkey_thread.start()
@@ -152,6 +191,33 @@ class App:
         if not self.hotkey_listener.wait_until_ready():
             return False, self.hotkey_listener.error or "Could not register the hotkey."
         return True, hotkey.label
+
+    def sync_live_keys(self) -> None:
+        """Hold the walk-the-underlines keys only while underlining is on.
+
+        Three global hotkeys reserved for a switched-off feature would be
+        taken from every other program on the machine for nothing, so they
+        come and go with the feature. Re-registering means restarting the
+        listener thread, which is why this does nothing unless what we hold
+        and what we want have actually diverged.
+        """
+        listener = self.hotkey_listener
+        if listener is None:
+            return
+        wanted = bool(self.cfg.get("liveUnderline"))
+        if wanted == bool(listener.extras):
+            return
+        ok, info = self.restart_hotkey()
+        if not ok:
+            self.log.warning("re-registering the hotkey failed: %s", info)
+            self._notify(f"The hotkey stopped working: {info}")
+            return
+        refused = self.hotkey_listener.refused if self.hotkey_listener else []
+        if refused:
+            self.log.warning("hotkeys refused: %s", ", ".join(refused))
+            self._notify("Another program already uses "
+                         + ", ".join(refused)
+                         + ". Everything else still works.")
 
     def restart_hotkey(self):
         if self.hotkey_listener:
@@ -652,7 +718,7 @@ class App:
         return {
             "dialect": self.cfg.get("liveDialect") or "us",
             "dictionary": list(self.cfg.get("liveDictionary") or []),
-            "style": self.cfg.get("liveStyleSuggestions") is not False,
+            "style": self.cfg.get("liveStyleSuggestions") is True,
         }
 
     def start_live(self, announce: bool = False) -> bool:
@@ -726,6 +792,8 @@ class App:
         else:
             self.live.set_options(self.live_options())
         started = self.live.start()
+        if started:
+            self.sync_live_keys()
         if started and announce:
             self._notify("Live underlining is on.")
         return started
@@ -766,6 +834,7 @@ class App:
         for window in (self.overlay, self.card, self.panel, self.badge):
             if window is not None:
                 window.hide()
+        self.sync_live_keys()
 
     def _refresh_tray(self) -> None:
         try:

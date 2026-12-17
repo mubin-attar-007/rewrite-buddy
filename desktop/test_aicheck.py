@@ -253,6 +253,26 @@ watcher._ai = FakeAi(None)
 check("no answer yet means just the local issues",
       len(watcher._merged("teh cat cat")) == 1)
 
+# A real bug, found by walking the underlines with the keyboard in Notepad:
+# dismissing a misspelling made the model's own suggestion for the same word
+# appear in its place, because taking the local issue out first left the span
+# free for a duplicate the merge would otherwise have dropped.
+watcher.local = [issue(0, 3, "spelling", "teh", ("the",))]
+watcher._ai = FakeAi([issue(0, 3, "ai-spelling", "teh", ("the",))])
+watcher.ignored = {live.key_of(issue(0, 3, "spelling", "teh"))}
+check("dismissing a mistake does not hand it to the model",
+      watcher._merged("teh cat cat") == [],
+      str([(m["start"], m["rule"]) for m in watcher._merged("teh cat cat")]))
+
+# The other way round: the model's wider correction is a different suggestion,
+# and dismissing the narrow local one must not take it away.
+watcher.local = [issue(0, 1, "grammar", "i", ("I",))]
+watcher._ai = FakeAi([issue(0, 5, "ai-grammar", "i has", ("I have",))])
+watcher.ignored = {live.key_of(issue(0, 1, "grammar", "i"))}
+check("a wider correction from the model is still offered",
+      [m["rule"] for m in watcher._merged("i has went")] == ["ai-grammar"],
+      str([(m["start"], m["end"], m["rule"]) for m in watcher._merged("i has went")]))
+
 print("\n6. nothing changes when there is no model at all")
 nothing = live._NoModel()
 check("it can be asked", nothing.want("x", 1.0) is None)

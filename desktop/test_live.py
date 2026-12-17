@@ -126,9 +126,9 @@ class Painter:
         self.hidden += 1
 
 
-def spell(start, end, word, kind="spelling"):
+def spell(start, end, word, kind="spelling", replacements=None):
     return {"type": kind, "start": start, "end": end, "text": word,
-            "message": "", "replacements": []}
+            "message": "", "replacements": list(replacements or [])}
 
 
 class Cards:
@@ -559,6 +559,145 @@ check("one window failing does not stop the others",
       ran == ["card"] and checker.post_failures == 1, f"{ran}, {boom}")
 check("and the failure is reported rather than swallowed",
       boom and "could not be drawn" in boom[0], str(boom))
+
+print("\n23. the keyboard reaches every suggestion")
+# The card and the circle were pointer-only: a keyboard user could see the
+# underlines and open none of them. These keys walk the same list the pointer
+# picks from.
+wk, dock, paintk, enginek = build(
+    "teh cat sat on teh mat",
+    [spell(0, 3, "teh"), spell(11, 14, "teh", "grammar")])
+settle(wk)
+check("there are two suggestions to walk", len(wk.issues) == 2, str(wk.issues))
+check("and nothing is open to begin with", not wk.cards.opened)
+
+check("the first key press opens the first one", wk.cycle(1))
+check("on the first word",
+      wk.cards.opened[-1][0] is wk.issues[0], str(wk.cards.opened[-1][0]))
+check("and at that word's rectangle",
+      wk.cards.opened[-1][1] == (0.0, 0.0, 30.0, 18.0),
+      str(wk.cards.opened[-1][1]))
+
+wk.cycle(1)
+check("the next press moves on to the second",
+      wk.cards.opened[-1][0] is wk.issues[1], str(wk.cards.opened[-1][0]))
+wk.cycle(1)
+check("and past the end it comes round to the first",
+      wk.cards.opened[-1][0] is wk.issues[0], str(wk.cards.opened[-1][0]))
+wk.cycle(-1)
+check("backwards goes the other way",
+      wk.cards.opened[-1][0] is wk.issues[1], str(wk.cards.opened[-1][0]))
+
+# The pointer is nowhere near any of this. Without pinning, the hover rules
+# would close the card a fraction of a second after a key opened it.
+opened_before = len(wk.cards.opened)
+closed_before = wk.cards.closed
+wk.tick(130.0)
+wk.tick(130.0 + live.CARD_GRACE + 0.5)
+check("sitting still does not close a card opened with a key",
+      wk.cards.closed == closed_before, str(wk.cards.closed))
+check("and it is not reopened on every tick either",
+      len(wk.cards.opened) == opened_before)
+
+# ... but the moment the pointer actually moves, the mouse is in charge again.
+wk.pointer["at"] = (400, 400)
+wk.tick(132.0)
+wk.tick(132.0 + live.CARD_GRACE + 0.1)
+check("moving the pointer hands control back to it",
+      wk.cards.closed > closed_before, str(wk.cards.closed))
+
+print("\n24. the keyboard applies the correction it is showing")
+wa, doca, painta, enginea = build("teh cat sat", [spell(0, 3, "teh")])
+wa._engine._issues = [spell(0, 3, "teh")]
+settle(wa)
+wa.issues[0]["replacements"] = ["the"]
+check("nothing is applied when no card is open", not wa.apply_shown())
+wa.cycle(1)
+check("the key applies the top correction", wa.apply_shown())
+check("and the document says so", doca.text() == "the cat sat", doca.text())
+
+wn, docn, paintn, enginen = build("teh cat sat", [spell(0, 3, "teh")])
+settle(wn)
+wn.cycle(1)
+check("a suggestion with no correction is not applied",
+      not wn.apply_shown(), str(wn.issues[0]))
+check("and the document is untouched", docn.text() == "teh cat sat")
+
+wi, doci, painti, enginei = build("teh cat sat", [spell(0, 3, "teh")])
+settle(wi)
+check("nothing is dismissed when no card is open", not wi.ignore_shown())
+wi.cycle(1)
+check("the key dismisses what the card shows", wi.ignore_shown())
+check("and that suggestion is remembered as dismissed",
+      live.key_of(spell(0, 3, "teh")) in wi.ignored, str(wi.ignored))
+
+wz, docz, paintz, enginez = build("the cat sat", [])
+settle(wz)
+check("with nothing underlined the key does nothing at all", not wz.cycle(1))
+check("and opens no card", not wz.cards.opened)
+
+print("\n25. a key pressed while the underlines are being redrawn still works")
+# Applying a correction moves every offset after it, so apply() throws away
+# what was drawn and the next check puts it back about a second later. A key
+# pressed inside that second used to do nothing at all, which reads as a key
+# that works every other time.
+wd, docd, paintd, engined = build(
+    "teh cat sat on teh mat",
+    [spell(0, 3, "teh", replacements=["the"]),
+     spell(15, 18, "teh", replacements=["the"])])
+settle(wd)
+wd.cycle(1)
+check("the first correction is applied", wd.apply_shown())
+check("and nothing is left on screen for a moment", not wd.placed)
+
+check("the key reports that it could not open a card yet", not wd.cycle(1))
+check("but the request is remembered",
+      wd.cycle_wanted is not None and wd.cycle_wanted[0] == 1,
+      str(wd.cycle_wanted))
+opened = len(wd.cards.opened)
+engined._issues = [spell(11, 14, "teh", replacements=["the"])]
+docd.set("the cat sat on teh mat")
+settle(wd, 200.0)
+check("and the next draw carries it out",
+      len(wd.cards.opened) > opened and wd.cards.opened[-1][0] is wd.issues[0],
+      str(wd.cards.opened[-1:]))
+check("the request is not carried out twice", wd.cycle_wanted is None)
+
+# A request kept from a minute ago would open a card out of nowhere.
+ws, docs_, paints, engines = build("teh cat sat", [spell(0, 3, "teh")])
+settle(ws)
+ws.placed = []
+ws.cycle(1)
+ws.cycle_wanted = (1, ws.cycle_wanted[1] - live.CYCLE_PATIENCE - 1.0)
+before_open = len(ws.cards.opened)
+engines._issues = [spell(4, 7, "teh")]
+docs_.set("the teh cat")
+settle(ws, 300.0)
+check("a stale request is dropped rather than acted on",
+      len(ws.cards.opened) == before_open and ws.cycle_wanted is None,
+      f"{len(ws.cards.opened)} vs {before_open}")
+
+# Losing the field has to clear it too: the card would otherwise open on
+# whatever the next field turns out to have in it.
+wf, docf, paintf, enginef = build("teh cat sat", [spell(0, 3, "teh")])
+settle(wf)
+wf.placed = []
+wf.cycle(1)
+check("the request is pending", wf.cycle_wanted is not None)
+wf._forget()
+check("and leaving the field forgets it", wf.cycle_wanted is None)
+
+# And a document with nothing left wrong in it has nothing to open.
+wc, docc, paintc, enginec = build("teh cat sat", [spell(0, 3, "teh")])
+settle(wc)
+wc.placed = []
+wc.cycle(1)
+enginec._issues = []
+docc.set("the cat sat")
+settle(wc, 400.0)
+check("a request with nothing left to show is dropped, not left pending",
+      wc.cycle_wanted is None and not wc.cards.opened,
+      f"{wc.cycle_wanted} {wc.cards.opened}")
 
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

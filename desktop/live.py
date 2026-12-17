@@ -53,6 +53,14 @@ CARD_GRACE = 0.6
 # pixels of slack is the difference between "hover a word" and "hit a line
 # two pixels tall".
 HOVER_SLACK = 2
+# A card opened with a key stays open until the pointer really moves. Mice
+# drift a pixel or two on their own, and an optical mouse on a soft surface
+# reports movement from a desk being leaned on.
+PIN_SLACK = 6
+# How long a "next suggestion" key waits for underlines that are still being
+# worked out. Long enough to cover a re-check after a correction (about a
+# second), short enough that it cannot be mistaken for a later key press.
+CYCLE_PATIENCE = 3.0
 
 
 def key_of(issue: dict) -> str:
@@ -130,6 +138,8 @@ class Watcher:
         self.last_reason = ""
         self.placed = []         # (rect, issue) for everything on screen
         self.hovered = None      # the issue the card is open for
+        self.pinned_at = None    # where the pointer was when a key opened it
+        self.cycle_wanted = None  # (step, when) a key asked for before a draw
         self.left_at = 0.0       # when the pointer last left card and word
         self.ignored = set()     # key_of(...) the user has dismissed
         self.applied = 0         # corrections actually typed, for tests
@@ -232,12 +242,31 @@ class Watcher:
             self.drawn = False
             self.anchor = None
             self.signature = _signature(self.issues)
+            self._pending_cycle()
             return "nothing-to-draw"
         self._show(marks, box)
         self.drawn = True
         self.signature = _signature(self.issues)
         self.anchor = self._probe(doc)
+        self._pending_cycle()
         return "drawn"
+
+    def _pending_cycle(self) -> None:
+        """Carry out a key press that arrived before there was anything open.
+
+        Called at the end of a draw, which is the moment the list it walks
+        exists again.
+        """
+        if self.cycle_wanted is None:
+            return
+        step, asked = self.cycle_wanted
+        self.cycle_wanted = None
+        # Only while it is still plausibly the same gesture: a request kept
+        # from a minute ago would open a card out of nowhere. And only when
+        # there is something to open -- with an empty list cycle() would
+        # simply ask again, for ever.
+        if self.placed and time.monotonic() - asked <= CYCLE_PATIENCE:
+            self.cycle(step)
 
     def _merged(self, text: str) -> list:
         """The offline checker's issues, plus whatever the model adds.
@@ -247,11 +276,16 @@ class Watcher:
         cannot reach -- the commas, the verb tenses, the articles -- and any
         issue of its that lands on a span the local checker has already
         claimed is dropped, so one mistake is never underlined twice.
+
+        Dismissals are applied at the end, after the two sets have been
+        merged, and that order matters. Taking them out first left the span
+        of a dismissed word free, so the model's own suggestion for the very
+        same word -- which the merge would otherwise have dropped as a
+        duplicate -- moved in and underlined it again. "Ignore" has to
+        dismiss the mistake, not one engine's opinion of it.
         """
-        out = [i for i in self.local if key_of(i) not in self.ignored]
+        out = list(self.local)
         for issue in self._ai.issues_for(text) or []:
-            if key_of(issue) in self.ignored:
-                continue
             clash = [seen for seen in out
                      if issue["start"] < seen["end"]
                      and seen["start"] < issue["end"]]
@@ -270,7 +304,7 @@ class Watcher:
                     out.remove(seen)
                 out.append(issue)
         out.sort(key=lambda i: i["start"])
-        return out[:MAX_ISSUES]
+        return [i for i in out if key_of(i) not in self.ignored][:MAX_ISSUES]
 
     def _probe(self, doc):
         """Where the first underlined word is, so a move can be noticed."""
@@ -306,6 +340,15 @@ class Watcher:
         if point[0] < 0:
             return
 
+        # A card opened from the keyboard is not under the pointer, so the
+        # rules below would close it again within the grace period. It stays
+        # until the pointer actually moves, which is the moment the user has
+        # gone back to the mouse and means something else by hovering.
+        if self.pinned_at is not None:
+            if abs(point[0] - self.pinned_at[0]) + abs(point[1] - self.pinned_at[1]) <= PIN_SLACK:
+                return
+            self.pinned_at = None
+
         under = None
         for rect, issue in self.placed:
             if inside(point, rect, HOVER_SLACK):
@@ -335,8 +378,71 @@ class Watcher:
     def _drop_card(self) -> None:
         if self.hovered is not None:
             self.hovered = None
+            self.pinned_at = None
             self.left_at = 0.0
             self._close_card()
+
+    # -- the keyboard route -------------------------------------------------
+
+    def cycle(self, step: int) -> bool:
+        """Open the card on the next (or previous) suggestion.
+
+        The pointer route is the fast one, but it is the only one there was:
+        a keyboard user could see the underlines and reach none of them. This
+        walks the same list the pointer picks from, in the order the words
+        appear, and pins the card open so that sitting still does not close
+        it. Wrapping round is deliberate -- the alternative is a key that
+        silently does nothing at one end of the document.
+        """
+        order = []
+        for rect, issue in self.placed:
+            if not any(issue is seen for _, seen in order):
+                order.append((rect, issue))
+        if not order:
+            # Nothing is on screen yet. That is almost always the second
+            # after a correction was applied: the offsets everything was
+            # drawn at have just moved, and the next check is a fraction of
+            # a second away. Doing nothing here is what a keyboard user
+            # reads as a key that works every other time, so the request is
+            # kept and carried out by the next draw instead.
+            self.cycle_wanted = (step, time.monotonic())
+            return False
+
+        here = None
+        if self.hovered is not None:
+            for i, (_, issue) in enumerate(order):
+                if issue is self.hovered:
+                    here = i
+                    break
+        if here is None:
+            index = 0 if step >= 0 else len(order) - 1
+        else:
+            index = (here + step) % len(order)
+
+        rect, issue = order[index]
+        self.hovered = issue
+        self.left_at = 0.0
+        self.pinned_at = self._cursor()
+        self._open_card(issue, rect)
+        return True
+
+    def apply_shown(self) -> bool:
+        """Take the first correction on the card that is open."""
+        issue = self.hovered
+        if issue is None:
+            return False
+        replacements = issue.get("replacements") or []
+        if not replacements:
+            return False
+        return self.apply(issue, replacements[0])
+
+    def ignore_shown(self) -> bool:
+        """Dismiss the suggestion the card is open on."""
+        issue = self.hovered
+        if issue is None:
+            return False
+        self.ignore(issue)
+        return True
 
     # -- changing the document ----------------------------------------------
 
@@ -441,6 +547,7 @@ class Watcher:
         self.marks = []
         self.placed = []
         self.anchor = None
+        self.cycle_wanted = None
         self._drop_card()
         if self.badge_at is not None:
             self.badge_at = None
@@ -673,6 +780,35 @@ class LiveChecker:
             watcher.ignore(issue)
         elif what == "learn":
             watcher.ignore(issue)
+        elif what == "cycle":
+            # _ask has already told the card and the panel to close; the new
+            # card is drawn after, so the two orders land in that order.
+            watcher.cycle(extra)
+        elif what == "apply-shown":
+            if watcher.hovered is not None and not watcher.apply_shown():
+                self._on_problem("that suggestion has no correction to apply")
+        elif what == "ignore-shown":
+            watcher.ignore_shown()
+
+    # -- the keyboard route -------------------------------------------------
+
+    def cycle(self, step: int = 1) -> None:
+        """Move to the next suggestion and open its card. Safe from any thread.
+
+        Called from the hotkey thread, which must not touch Windows or Tk, so
+        it goes on the same queue a click uses and is picked up by the watcher
+        within one poll -- immediately in practice, because the queue is what
+        the poll waits on.
+        """
+        self._ask("cycle", None, step)
+
+    def apply_shown(self) -> None:
+        """Take the correction on the card that is open."""
+        self._ask("apply-shown", None)
+
+    def ignore_shown(self) -> None:
+        """Dismiss the suggestion the card is open on."""
+        self._ask("ignore-shown", None)
 
     # -- the card ----------------------------------------------------------
 

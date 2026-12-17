@@ -2,6 +2,7 @@
 
     python build_exe.py            # build
     python build_exe.py --check    # build, then verify the result
+    python build_exe.py --verify   # verify the exe that is already there
 
 Run it with the project's virtual environment:
 
@@ -238,6 +239,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true",
                         help="verify the built exe (recommended)")
+    parser.add_argument("--verify", action="store_true",
+                        help="verify the exe already in dist/ and build nothing")
     parser.add_argument("--clean", action="store_true",
                         help="delete build/ and dist/ and stop")
     args = parser.parse_args()
@@ -251,6 +254,13 @@ def main() -> int:
                 path.unlink()
                 print(f"  removed {path}")
         return 0
+
+    if args.verify:
+        # Reading the exe is not replacing it, so this works with the app
+        # running -- which is when someone is most likely to want it. The
+        # question "is my key inside the file I am about to send someone?"
+        # should never require quitting the app, let alone a rebuild.
+        return verify()
 
     code = build()
     if code == 0 and args.check:

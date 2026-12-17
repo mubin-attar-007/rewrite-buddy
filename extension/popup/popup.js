@@ -76,8 +76,44 @@ async function showLiveCount() {
    * than send the user off to reload it, put the engine there: opening this
    * popup is itself what grants activeTab, and this is the same list the
    * service worker injects when the hotkey lands on such a tab. */
-  const askStatus = () =>
-    chrome.tabs.sendMessage(tab.id, { type: 'rewrite-buddy:status' });
+  /* Ask every frame, not just whichever answers first.
+   *
+   * tabs.sendMessage without a frameId reaches all of them but resolves with
+   * the FIRST reply, and the first reply is usually the top frame -- which on
+   * a page whose editor lives in an iframe is the one frame with nothing in
+   * it. The popup then said "no text field" over a box full of suggestions.
+   * Most rich editors on the web are built that way, so this was not an edge
+   * case.
+   *
+   * executeScript returns one result per frame, so collect them all and pick.
+   * The injected function only calls what live.js already exposes. */
+  async function askEveryFrame() {
+    const results = await chrome.scripting.executeScript({
+      target: { tabId: tab.id, allFrames: true },
+      func: () => (window.__rbLive ? window.__rbLive.status() : null),
+    });
+    return results.map((r) => r && r.result).filter(Boolean);
+  }
+
+  /* The frame the user is actually typing in wins.
+   *
+   * "Has a field" is not enough on its own: a frame goes on watching the last
+   * field it saw, so after a click from the page into an iframe editor both
+   * frames report one and the stale count could be the one shown. The frame
+   * holding the caret says so, and that is the one to believe. Failing that,
+   * any frame with a field; failing that, a frame that has finished looking.
+   * A frame reporting "off here" only decides it when nothing else has
+   * anything to say -- one disabled iframe must not turn the whole count off. */
+  function pick(answers) {
+    if (!answers.length) return null;
+    return answers.find((a) => a.ready && a.attached && a.focused)
+      || answers.find((a) => a.attached && a.focused)
+      || answers.find((a) => a.ready && a.attached)
+      || answers.find((a) => a.attached)
+      || answers.find((a) => a.ready && a.enabled)
+      || answers.find((a) => a.enabled)
+      || answers[0];
+  }
 
   /* A freshly injected engine answers before it has looked at anything: it
    * reports no text field and no suggestions until its first check has run,
@@ -85,10 +121,10 @@ async function showLiveCount() {
    * says when it is ready, so wait for that -- briefly, and taking whatever
    * the last answer was rather than showing nothing. */
   async function askUntilReady(tries = 10) {
-    let reply = await askStatus();
+    let reply = pick(await askEveryFrame());
     for (let i = 0; i < tries && reply && reply.ready === false; i += 1) {
       await new Promise((done) => setTimeout(done, 80));
-      reply = await askStatus();
+      reply = pick(await askEveryFrame());
     }
     return reply;
   }
@@ -102,9 +138,13 @@ async function showLiveCount() {
   }
 
   try {
+    /* Chrome injects content scripts only as pages load, so a tab that was
+       already open when the extension was installed has none, and every frame
+       answers null. That is the one case worth paying an injection for. */
     let status = null;
     try {
       status = await askUntilReady();
+      if (!status) status = await askAgainAfterInjecting();
     } catch {
       status = await askAgainAfterInjecting();
     }

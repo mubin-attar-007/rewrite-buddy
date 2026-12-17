@@ -27,7 +27,15 @@ def config_path() -> Path:
     return config_dir() / "config.json"
 
 
+# Which set of defaults the settings on disk have already seen. A config file
+# holds every setting, not only the ones its owner touched, so changing a
+# default here reaches nobody who already has a file -- the old value is in it
+# and _merge keeps it. Bumping this number applies the change once. See
+# _migrated.
+SETTINGS_VERSION = 2
+
 DEFAULTS = {
+    "settingsVersion": SETTINGS_VERSION,
     "provider": "gemini",
     "gemini": {"apiKey": "", "model": "gemini-2.5-flash"},
     "openrouter": {"apiKey": "", "model": "google/gemini-2.5-flash"},
@@ -49,7 +57,9 @@ DEFAULTS = {
     # accessibility API and checks it in this process -- nothing is sent
     # anywhere, exactly as in the browser extension)
     "liveUnderline": False,
-    "liveStyleSuggestions": True,
+    # Off by default: a mistake is a fact, style is an opinion, and an opinion
+    # offered unasked in a chat box is nagging. One switch in Settings.
+    "liveStyleSuggestions": False,
     "liveDialect": "us",
     "liveDictionary": [],
     "liveIgnored": [],
@@ -110,6 +120,27 @@ def _coerced(cfg: dict) -> dict:
     return cfg
 
 
+def _migrated(saved: dict, cfg: dict) -> dict:
+    """Apply the defaults that changed since this config.json was written.
+
+    Nothing is written back here: load_config must never touch the disk, and it
+    does not need to. `saved` does not change until the next save, so this
+    reaches the same answer every time until then -- and the next save records
+    the current version, which is what stops a migration that the user has
+    since undone from being applied a second time.
+    """
+    was = saved.get("settingsVersion")
+    if not isinstance(was, int) or isinstance(was, bool):
+        was = 1               # written before the version existed
+    if was < 2 and cfg.get("liveStyleSuggestions") is True:
+        # 2: clarity and style advice went from on to off. Being told a
+        # sentence is long, in a chat box, by an app asked to catch mistakes,
+        # is nagging -- and it was on for everyone who installed before this.
+        cfg["liveStyleSuggestions"] = False
+    cfg["settingsVersion"] = SETTINGS_VERSION
+    return cfg
+
+
 def load_config() -> dict:
     """The saved settings, or the defaults. Never raises.
 
@@ -140,7 +171,7 @@ def load_config() -> dict:
     if not isinstance(saved, dict):
         # `["provider", "ollama"]` or `42` is valid JSON that _merge cannot walk.
         return dict(DEFAULTS)
-    return _coerced(_merge(DEFAULTS, saved))
+    return _migrated(saved, _coerced(_merge(DEFAULTS, saved)))
 
 
 def save_config(cfg: dict) -> Path:

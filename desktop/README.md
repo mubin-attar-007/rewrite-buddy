@@ -27,6 +27,10 @@ anywhere. Python is baked in, so the machine running it needs nothing installed.
 and inspects the bundle for a stray `.env`, because **a key baked into an exe you
 hand to someone is a leaked key** and nothing about the file would show it.
 
+`build_exe.py --verify` runs those same checks on the exe already in `dist/`,
+without building anything. Reading a file is not replacing it, so it works with
+the app running — which is when you are most likely to ask the question.
+
 `build_exe.py --clean` removes the build output.
 
 ### B. From source
@@ -118,6 +122,33 @@ you are typing in — green when there is nothing to fix, otherwise the number o
 suggestions in the colour of the most serious — and clicking it lists them all,
 each a click away from being applied. Neither window ever takes the foreground,
 so the caret never moves and your typing is never interrupted.
+
+Or do all of it from the keyboard, in whatever application you are typing in:
+
+| Key | Does |
+|---|---|
+| `Ctrl+Alt+.` | The next suggestion — opens its card, wrapping round at the end |
+| `Ctrl+Alt+,` | The previous one |
+| `Ctrl+Alt+Enter` | Take the correction the card is showing |
+| `Ctrl+Alt+Backspace` | Dismiss that suggestion |
+
+A card opened with a key stays put while you read it, and hands control back to the
+pointer the moment the pointer actually moves. These four are held only while
+underlining is on, so switching the feature off gives the shortcuts back to the rest
+of the machine; if another program already owns one, that one is skipped and reported
+and the others carry on.
+
+**Style suggestions are off by default.** A misspelling is a fact; whether a sentence
+is too long is an opinion, and an opinion offered unasked in a chat box or a commit
+message is nagging. Switch them on in Settings when you are writing something that
+wants them. They used to be on, and a settings file written before this has them
+switched off once, the first time the new version reads it -- a changed default is
+no use to anyone who already has a file with the old one in it. Switch them back on
+and they stay on.
+
+**Ignore dismisses the mistake, not one engine's opinion of it.** Dismissing a
+misspelling does not leave the model free to underline the same word again a second
+later.
 
 `Ctrl+Alt+K` over a selection still does a full rewrite, as before.
 
@@ -223,7 +254,7 @@ corrupt file falls back to defaults rather than refusing to start.
 python run_tests.py
 ```
 
-680 checks across thirteen files, no API key and no network needed. A few need the
+757 checks across thirteen files, no API key and no network needed. A few need the
 test window to take focus, which Windows refuses to a background process; a run
 started from another window reports those as skipped rather than failed.
 

@@ -98,6 +98,20 @@ def enable_dpi_awareness() -> None:
 
 # -------------------------------- hotkeys -----------------------------------
 
+
+# Keys that are not a letter, a digit or an F-key. The OEM codes are the
+# positions on a US layout; on layouts that move them, Windows still reports
+# the same code for the key in that position, which is what a hotkey wants.
+NAMED_KEYS = {
+    "space": 0x20,
+    "enter": 0x0D, "return": 0x0D,
+    "tab": 0x09,
+    "backspace": 0x08, "back": 0x08,
+    "period": 0xBE, ".": 0xBE,
+    "comma": 0xBC, ",": 0xBC,
+    "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28,
+}
+
 @dataclass(frozen=True)
 class Hotkey:
     modifiers: int
@@ -130,23 +144,33 @@ class Hotkey:
             vk = ord(key.upper())
         elif key.startswith("f") and key[1:].isdigit() and 1 <= int(key[1:]) <= 24:
             vk = 0x70 + int(key[1:]) - 1
-        elif key == "space":
-            vk = 0x20
+        elif key in NAMED_KEYS:
+            vk = NAMED_KEYS[key]
         else:
             raise ValueError(f"Unsupported key {key!r}")
 
         order = [("ctrl", MOD_CONTROL), ("alt", MOD_ALT), ("shift", MOD_SHIFT), ("win", MOD_WIN)]
-        label = "+".join(n.capitalize() for n, m in order if mods & m) + "+" + key.upper()
+        # "Ctrl+Alt+ENTER" reads like shouting; a named key gets one capital.
+        shown = key.upper() if len(key) == 1 else key.capitalize()
+        label = "+".join(n.capitalize() for n, m in order if mods & m) + "+" + shown
         return Hotkey(mods | MOD_NOREPEAT, vk, label)
 
 
 class HotkeyListener:
     """Owns a thread with a Win32 message loop. RegisterHotKey is thread-affine,
-    so registration and the loop must happen on the same thread."""
+    so registration and the loop must happen on the same thread.
 
-    def __init__(self, hotkey: Hotkey, on_press):
+    The rewrite hotkey is the one that must work: if Windows refuses it there
+    is nothing to run and the app says so. The extras -- the keys that walk
+    the underlines -- are a convenience, so one of those being taken by
+    another program is reported and stepped over rather than fatal.
+    """
+
+    def __init__(self, hotkey: Hotkey, on_press, extras=()):
         self.hotkey = hotkey
         self.on_press = on_press
+        self.extras = list(extras)       # [(Hotkey, callback), ...]
+        self.refused = []                # labels Windows would not give us
         self._thread_id = None
         self._ok = None          # None=pending, True=registered, False=failed
         self._error = None
@@ -164,6 +188,15 @@ class HotkeyListener:
             self._ok = False
             return
 
+        handlers = {1: self.on_press}
+        taken = [1]
+        for n, (extra, handler) in enumerate(self.extras, start=2):
+            if user32.RegisterHotKey(None, n, extra.modifiers, extra.vk):
+                handlers[n] = handler
+                taken.append(n)
+            else:
+                self.refused.append(extra.label)
+
         self._ok = True
         msg = wintypes.MSG()
         try:
@@ -172,13 +205,17 @@ class HotkeyListener:
                 if got in (0, -1):      # WM_QUIT or error
                     break
                 if msg.message == WM_HOTKEY:
+                    handler = handlers.get(int(msg.wParam))
+                    if handler is None:
+                        continue
                     try:
-                        self.on_press()
+                        handler()
                     except Exception:
                         import traceback
                         traceback.print_exc()
         finally:
-            user32.UnregisterHotKey(None, 1)
+            for n in taken:
+                user32.UnregisterHotKey(None, n)
 
     def wait_until_ready(self, timeout: float = 3.0) -> bool:
         deadline = time.time() + timeout

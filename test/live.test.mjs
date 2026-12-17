@@ -345,14 +345,23 @@ console.log('\n== ignoring a suggestion ==');
 console.log('\n== settings reach the checker ==');
 {
   const a = boot('<textarea id="t"></textarea>', {
-    settings: { dialect: 'gb', dictionary: ['Sevina'], disabledRules: ['filler'] },
+    settings: { dialect: 'gb', dictionary: ['Sevina'], disabledRules: ['filler'],
+                styleSuggestions: true },
   });
   await tick();
   const opts = a.window.__rbLiveApi._options();
   check('dialect is passed through', opts.dialect === 'gb', opts.dialect);
   check('dictionary is passed through', opts.dictionary.includes('Sevina'));
   check('disabled rules are passed through', opts.disabledRules.includes('filler'));
-  check('style suggestions default to on', opts.style === true);
+  check('style suggestions are passed through when switched on', opts.style === true);
+
+  /* And off is the default. A mistake is a fact; whether a sentence is too
+     long is an opinion, and nobody asked for one in a chat box. */
+  const plain = boot('<textarea id="x"></textarea>', {});
+  await tick();
+  check('style suggestions default to OFF',
+    plain.window.__rbLiveApi._options().style === false,
+    String(plain.window.__rbLiveApi._options().style));
 
   const ta = a.window.document.getElementById('t');
   ta.value = 'Sevina basically likes the color red.';
@@ -696,7 +705,8 @@ console.log('\n== a settings change repaints what is already on screen ==');
      background: the underline has to go when the tab comes back, not on the
      next keystroke. "Switching that off did nothing" is how this reads. */
   const { window, store, changeListeners } = boot(
-    '<textarea id="t">This is basically fine.</textarea>');
+    '<textarea id="t">This is basically fine.</textarea>',
+    { settings: { styleSuggestions: true } });   // "basically" is a style flag
   const api = window.__rbLiveApi;
   const ta = window.document.getElementById('t');
   await tick();
@@ -705,7 +715,7 @@ console.log('\n== a settings change repaints what is already on screen ==');
   const before = api._state().issueCount;
   check('the filler word is flagged to start with', before >= 1, String(before));
 
-  store.settings = { disabledRules: ['filler'] };
+  store.settings = { styleSuggestions: true, disabledRules: ['filler'] };
   changeListeners.forEach((f) => f({ settings: { newValue: store.settings } }, 'local'));
   await tick(30);
   check('turning the rule off clears the underline without a keystroke',
@@ -714,7 +724,8 @@ console.log('\n== a settings change repaints what is already on screen ==');
   /* Saving a dismissal writes the same key. Re-checking then would undo the
      work the dismissal just did, so the signature has to ignore it. */
   const now = api._state().issueCount;
-  store.settings = { disabledRules: ['filler'], ignoredIssues: ['style:something'] };
+  store.settings = { styleSuggestions: true, disabledRules: ['filler'],
+                     ignoredIssues: ['style:something'] };
   changeListeners.forEach((f) => f({ settings: { newValue: store.settings } }, 'local'));
   await tick(30);
   check('saving a dismissal does not disturb the current underlines',
@@ -723,7 +734,7 @@ console.log('\n== a settings change repaints what is already on screen ==');
   /* "Restore dismissed suggestions" in the settings page empties that list.
      The signature used to leave it out, so the page reported success while the
      open tab kept showing the reduced set until the next keystroke. */
-  store.settings = { disabledRules: [], ignoredIssues: [] };
+  store.settings = { styleSuggestions: true, disabledRules: [], ignoredIssues: [] };
   changeListeners.forEach((f) => f({ settings: { newValue: store.settings } }, 'local'));
   await tick(30);
   check('restoring dismissed suggestions brings the underlines back',
@@ -1024,7 +1035,7 @@ console.log('\n== an about:blank editor frame still gets checked ==');
   const a = boot('<div id="ed" contenteditable>teh cat</div>',
     { url: 'about:blank', parentHost: 'example.test' });
   check('the frame runs when an ancestor knows the host',
-    a.window.__rbLive === true, String(a.window.__rbLive));
+    typeof a.window.__rbLive?.status === 'function', String(a.window.__rbLive));
   await tick(10);
   const st = a.window.__rbLiveApi._state();
   check('and checking is on there', st.enabled === true, JSON.stringify(st));
@@ -1152,6 +1163,20 @@ console.log('\n== grammar from the model, merged into the underlines ==');
     check('so the suggestion the user sees is the word list\'s, not the model\'s',
       found.every((i) => i.rule && !i.rule.startsWith('ai-')),
       JSON.stringify(found.map((i) => i.rule)));
+  }
+
+  {
+    /* A real bug, found by walking the underlines with the keyboard in
+       Notepad: dismissing a misspelling made the model's own suggestion for
+       the same word appear in its place, because the dismissal was applied
+       before the merge and left the span free for a duplicate the merge
+       would otherwise have dropped. */
+    const b = await drive('<textarea id="t">teh cat sat on teh mat</textarea>',
+      { settings: { liveGrammar: true, ignoredIssues: ['spelling:teh'] },
+        grammar: 'the cat sat on the mat' });
+    const found = b.window.__rbLiveApi._issues();
+    check('dismissing a mistake does not hand it to the model',
+      found.length === 0, JSON.stringify(found.map((i) => [i.text, i.rule])));
   }
 
   {

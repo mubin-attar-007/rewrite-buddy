@@ -46,11 +46,18 @@ const PAGE = `<!DOCTYPE html><meta charset="utf-8"><title>live check</title>
 <body style="font:16px/1.5 system-ui;padding:40px">
 <h1>Grammar end to end</h1>
 <textarea id="t" rows="4" cols="70" style="font:16px/1.5 system-ui"></textarea>
+<!-- Most rich editors on the web put the editable body in an iframe. -->
+<iframe id="f" src="/frame" width="600" height="120" style="margin-top:20px"></iframe>
 </body>`;
 
-const page = http.createServer((_req, res) => {
+const FRAME = `<!DOCTYPE html><meta charset="utf-8"><title>inner</title>
+<body style="font:16px/1.5 system-ui;margin:8px">
+<textarea id="t" rows="2" cols="60" style="font:16px/1.5 system-ui"></textarea>
+</body>`;
+
+const page = http.createServer((req, res) => {
   res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-  res.end(PAGE);
+  res.end(req.url.startsWith('/frame') ? FRAME : PAGE);
 });
 
 /* Every mistake in SENTENCE needs the sentence read, so none of them can come
@@ -210,7 +217,13 @@ try {
   await cdp(pageWs, 'Runtime.enable');
   await cdp(pageWs, 'Page.reload', { ignoreCache: true });
   await sleep(3000);
-  const isolated = worlds.filter((w) => w.auxData?.type === 'isolated').at(-1);
+  /* One isolated world per frame, and this page has an iframe, so "the last
+     one" is a coin toss between the two. Everything above is about the top
+     frame's textarea, so say which frame explicitly. */
+  const tree = await cdp(pageWs, 'Page.getFrameTree');
+  const mainFrame = tree.frameTree.frame.id;
+  const isolated = worlds.filter(
+    (w) => w.auxData?.type === 'isolated' && w.auxData?.frameId === mainFrame).at(-1);
   check('the content script is running in the page', !!isolated,
     worlds.map((w) => w.auxData?.type).join(','));
   if (!isolated) throw new Error('no content script');
@@ -288,6 +301,57 @@ try {
   await sleep(2500);
   check('and the corrected text is a new question, asked once',
     prompts.length === asked + 1, `${asked} then ${prompts.length}`);
+
+  console.log('\n== the count the popup shows, on a page with an iframe ==');
+  /* tabs.sendMessage reaches every frame but keeps only the first reply, and
+     the first reply is normally the top frame -- which on a page whose editor
+     is in an iframe is the one frame with nothing in it. So the popup asks by
+     injection instead, which answers once per frame. This is the half that
+     only a real browser can judge: whether the injection reaches a child
+     frame at all, and whether the engine is reachable once it is there. */
+  await ev(pageWs, `(() => {
+    const d = document.getElementById('f').contentDocument;
+    d.getElementById('t').focus();
+    return !!d.getElementById('t');
+  })()`);
+  await sleep(300);
+  await cdp(pageWs, 'Input.insertText', { text: 'teh cat sat on teh mat in teh house' });
+  await sleep(2000);
+
+  /* Asked exactly as the popup asks it, from an extension page with the same
+     permissions the popup has. */
+  const optionsAgain = await cdp(browserWs, 'Target.createTarget',
+    { url: `chrome-extension://${extensionId}/options/options.html` });
+  await sleep(1200);
+  const againTarget = (await targets()).find((t) => t.id === optionsAgain.targetId);
+  const againWs = await open(againTarget.webSocketDebuggerUrl);
+  const perFrame = JSON.parse(await ev(againWs, `(async () => {
+    const [tab] = await chrome.tabs.query({ url: 'http://127.0.0.1:${PORT}/*' });
+    const out = await chrome.scripting.executeScript({
+      target: { tabId: tab.id, allFrames: true },
+      func: () => (window.__rbLive ? window.__rbLive.status() : null),
+    });
+    return JSON.stringify(out.map((r) => r.result));
+  })()`));
+  const answers = perFrame.filter(Boolean);
+  console.log('  per frame: ' + JSON.stringify(answers.map(
+    (a) => ({ attached: a.attached, focused: a.focused, issues: a.issues }))));
+  check('every frame of the page answers, not just the first',
+    answers.length >= 2, JSON.stringify(perFrame));
+  /* Both frames report a field: the top one goes on watching the textarea the
+     user left. Only one of them holds the caret, and the browser is the only
+     judge of that -- jsdom has no frame focus to speak of. */
+  check('more than one frame still reports a field, as a real page does',
+    answers.filter((a) => a.attached).length >= 2,
+    JSON.stringify(answers.map((a) => a.attached)));
+  const caret = answers.filter((a) => a.focused);
+  check('but exactly one says the caret is in it',
+    caret.length === 1, JSON.stringify(answers.map((a) => a.focused)));
+  check('and that is the frame just typed into, with its own suggestions',
+    caret[0]?.issues >= 3, JSON.stringify(caret[0]));
+  check('the frame left behind does not claim the caret',
+    answers.some((a) => a.attached && !a.focused),
+    JSON.stringify(answers.map((a) => [a.attached, a.focused])));
 } catch (err) {
   fail++;
   console.log('  FAIL  the run itself  <- ' + err.message);
